@@ -17,13 +17,15 @@
     "import:data": "tsx scripts/import/run.ts",
     "import:fundamentals": "tsx scripts/import/fundamentals/run.ts",
     "seed:dev": "tsx scripts/seed-dev.ts",
-    "generate:synthetic": "tsx scripts/synthetic/generate.ts"
+    "generate:synthetic": "tsx scripts/synthetic/generate.ts",
+    "d1:sync": "tsx scripts/d1-sync.ts",
+    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview"
   },
   "dependencies": {
     "@auth/drizzle-adapter": "^1.11.3",
     "drizzle-orm": "^0.45.4",
     "lightweight-charts": "^5.2.1",
-    "next": "16.4.2",
+    "next": "16.4.6",
     "next-auth": "^5.0.0-beta.32",
     "postgres": "^3.4.9",
     "react": "19.3.0",
@@ -48,6 +50,8 @@
     "tailwindcss": "^4",
     "tsx": "^4.23.15",
     "typescript": "^5",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "@opennextjs/cloudflare": "^1.20.19",
+    "wrangler": "^4.170.0"
   }
 }

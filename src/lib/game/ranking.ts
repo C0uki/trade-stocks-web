@@ -29,7 +29,7 @@ export type RankingRow = {
 export async function seasonRanking(season: string, dataset: Dataset): Promise<RankingRow[]> {
   const s = schema.scenarios;
   const u = schema.users;
-  const rows = await db.execute<{
+  const rows = await db.all<{
     user_id: string;
     name: string | null;
     n: number;
@@ -37,11 +37,11 @@ export async function seasonRanking(season: string, dataset: Dataset): Promise<R
     best: number;
   }>(sql`
     select ${s.userId} as user_id, coalesce(${u.nickname}, ${u.name}, '名無し') as name,
-           count(*)::int as n, avg(${s.score}) as avg, max(${s.score}) as best
+           count(*) as n, avg(${s.score}) as avg, max(${s.score}) as best
     from ${s} join ${u} on ${u.id} = ${s.userId}
     where ${s.dataset} = ${dataset} and ${s.mode} = 'ranked' and ${s.status} in ('finished', 'abandoned')
       and ${s.score} is not null
-      and to_char(${s.finishedAt} at time zone 'Asia/Tokyo', 'YYYY-MM') = ${season}
+      and strftime('%Y-%m', ${s.finishedAt} / 1000, 'unixepoch', '+9 hours') = ${season}
     group by ${s.userId}, ${u.nickname}, ${u.name}
     having count(*) >= ${MIN_SCENARIOS_FOR_RANKING}
     order by avg desc
@@ -60,12 +60,12 @@ export async function seasonRanking(season: string, dataset: Dataset): Promise<R
 /** 自分の今月の進捗（ランキング入りまであと何回か） */
 export async function mySeasonProgress(userId: string, season: string, dataset: Dataset) {
   const s = schema.scenarios;
-  const [r] = await db.execute<{ n: number; avg: number | null }>(sql`
-    select count(*)::int as n, avg(${s.score}) as avg from ${s}
+  const [r] = await db.all<{ n: number; avg: number | null }>(sql`
+    select count(*) as n, avg(${s.score}) as avg from ${s}
     where ${s.userId} = ${userId} and ${s.dataset} = ${dataset} and ${s.mode} = 'ranked'
       and ${s.status} in ('finished', 'abandoned')
       and ${s.score} is not null
-      and to_char(${s.finishedAt} at time zone 'Asia/Tokyo', 'YYYY-MM') = ${season}
+      and strftime('%Y-%m', ${s.finishedAt} / 1000, 'unixepoch', '+9 hours') = ${season}
   `);
   return { count: Number(r?.n ?? 0), avgScore: r?.avg == null ? null : Number(r.avg), required: MIN_SCENARIOS_FOR_RANKING };
 }

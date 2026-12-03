@@ -4,14 +4,15 @@ import Credentials from "next-auth/providers/credentials";
 import GitHub from "next-auth/providers/github";
 import Google from "next-auth/providers/google";
 import { eq } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
+import { db, openDb, schema } from "@/lib/db";
 import { isAdminEmail } from "@/lib/game/invite-code";
 
 /**
  * 開発・E2E 用のテストログイン。名前だけでログインできるので、
- * AUTH_DEV_LOGIN=1 かつ Vercel 以外（ローカル・CI）でしか有効にしない。
+ * AUTH_DEV_LOGIN=1 かつ Vercel と Cloudflare Workers 以外（ローカル・CI）でしか有効にしない。
  */
-export const devLoginEnabled = process.env.AUTH_DEV_LOGIN === "1" && process.env.VERCEL !== "1";
+const onWorkers = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+export const devLoginEnabled = process.env.AUTH_DEV_LOGIN === "1" && process.env.VERCEL !== "1" && !onWorkers;
 
 const providers: NextAuthConfig["providers"] = [Google, GitHub];
 if (devLoginEnabled) {
@@ -33,8 +34,9 @@ if (devLoginEnabled) {
   );
 }
 
-export const { handlers, auth, signIn, signOut } = NextAuth({
-  adapter: DrizzleAdapter(db, {
+// D1 はリクエストごとに開くので、設定もリクエストごとに作る（アダプタは db の実体を要求する）
+export const { handlers, auth, signIn, signOut } = NextAuth(() => ({
+  adapter: DrizzleAdapter(openDb(), {
     usersTable: schema.users,
     accountsTable: schema.accounts,
     sessionsTable: schema.sessions,
@@ -58,4 +60,4 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       return session;
     },
   },
-});
+}));

@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gte, inArray, lte, max, min, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, lte, max, min } from "drizzle-orm";
 import {
   ABANDON_PENALTY_SCORE,
   INITIAL_CASH,
@@ -10,7 +10,7 @@ import {
   SCENARIO_DAYS,
   TAX_RATE,
 } from "@/config/game";
-import { db, schema } from "@/lib/db";
+import { chunk, db, insertRows, schema, type Tx } from "@/lib/db";
 import type { Dataset } from "@/lib/db/schema";
 import { addDays, isWeekday, nextWeekday, parseIso, type IsoDate } from "@/lib/engine/calendar";
 import {
@@ -28,7 +28,6 @@ import { GameError } from "./errors";
 import { costRates, loadFx, loadScenarioMarket, loadSeries, toDayMarkets, type ScenarioMarket } from "./market";
 import { scenarioCalendar } from "./timeline";
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type ScenarioRow = typeof schema.scenarios.$inferSelect;
 
 /** 直近のデータは未確定のことがあるので、シナリオの終わりはこれより前にする */
@@ -121,18 +120,26 @@ export async function createScenario(
   if (eligible.length === 0) throw new GameError(503, "この期間に使える銘柄がありません");
 
   // 基準値＝開始日の円換算終値（開始日以前で最新の終値）
-  const closes = await db.execute<{ instrument_id: number; close: number }>(sql`
-    select distinct on (instrument_id) instrument_id, close
-    from ${schema.dailyBars}
-    where instrument_id in (${sql.join(
-      eligible.map((e) => sql`${e.id}`),
-      sql`, `,
-    )})
-      and date <= ${day0} and date > ${addDays(day0, -45)}
-    order by instrument_id, date desc
-  `);
+  // （SQLite は max() と一緒に選んだ列を、その最大の行から返す。銘柄ごとの最新の終値になる）
+  const closes = (
+    await db.batch(
+      chunk(eligible.map((e) => e.id)).map((ids) =>
+        db
+          .select({ instrumentId: schema.dailyBars.instrumentId, close: schema.dailyBars.close, last: max(schema.dailyBars.date) })
+          .from(schema.dailyBars)
+          .where(
+            and(
+              inArray(schema.dailyBars.instrumentId, ids),
+              lte(schema.dailyBars.date, day0),
+              gt(schema.dailyBars.date, addDays(day0, -45)),
+            ),
+          )
+          .groupBy(schema.dailyBars.instrumentId),
+      ) as unknown as Parameters<typeof db.batch>[0],
+    )
+  ).flat() as { instrumentId: number; close: number }[];
   const fx = await loadFx([day0], dataset);
-  const closeBy = new Map(closes.map((r) => [Number(r.instrument_id), Number(r.close)]));
+  const closeBy = new Map(closes.map((r) => [r.instrumentId, r.close]));
   const members = eligible.flatMap((e) => {
     const c = closeBy.get(e.id);
     const r = fx[e.currency][0];
@@ -165,9 +172,7 @@ export async function createScenario(
         cash: INITIAL_CASH,
       })
       .returning({ id: schema.scenarios.id });
-    for (let i = 0; i < members.length; i += 1000) {
-      await tx.insert(schema.scenarioInstruments).values(members.slice(i, i + 1000).map((m) => ({ scenarioId: s.id, ...m })));
-    }
+    await insertRows(tx, schema.scenarioInstruments, members.map((m) => ({ scenarioId: s.id, ...m })));
     await tx.insert(schema.equityHistory).values({ scenarioId: s.id, day: 0, equity: INITIAL_CASH });
     return s.id;
   });
@@ -178,8 +183,7 @@ async function lockScenario(tx: Tx, scenarioId: string, userId: string): Promise
   const [s] = await tx
     .select()
     .from(schema.scenarios)
-    .where(and(eq(schema.scenarios.id, scenarioId), eq(schema.scenarios.userId, userId)))
-    .for("update");
+    .where(and(eq(schema.scenarios.id, scenarioId), eq(schema.scenarios.userId, userId)));
   return checkAccess(s, userId);
 }
 
@@ -266,10 +270,10 @@ async function saveState(tx: Tx, s: ScenarioRow, state: PortfolioState, day: num
     qty: p.qty,
     costBasis: p.costBasis,
   }));
-  if (pos.length) await tx.insert(schema.positions).values(pos);
+  await insertRows(tx, schema.positions, pos);
   await tx.delete(schema.leveragedPositions).where(eq(schema.leveragedPositions.scenarioId, s.id));
   const lev = Object.values(state.leveraged).map((p) => ({ scenarioId: s.id, ...p }));
-  if (lev.length) await tx.insert(schema.leveragedPositions).values(lev);
+  await insertRows(tx, schema.leveragedPositions, lev);
   await tx
     .update(schema.scenarios)
     .set({
@@ -321,21 +325,15 @@ async function recordEvents(tx: Tx, scenarioId: string, day: number, events: Led
         return { scenarioId, day, kind: e.kind, gross: e.required, price: e.cash, note: e.level };
     }
   });
-  await tx.insert(schema.ledger).values(rows);
+  await insertRows(tx, schema.ledger, rows);
   const filled = events.flatMap((e) => (e.kind === "trade" && UUID.test(e.orderId) ? [e.orderId] : []));
   const cancelled = events.flatMap((e) => (e.kind === "cancel" ? [e.orderId] : []));
-  if (filled.length) {
-    await tx
-      .update(schema.orders)
-      .set({ status: "filled", closedDay: day })
-      .where(inArray(schema.orders.id, filled));
-  }
-  if (cancelled.length) {
-    await tx
-      .update(schema.orders)
-      .set({ status: "cancelled", closedDay: day })
-      .where(inArray(schema.orders.id, cancelled));
-  }
+  const closeOrders = (status: "filled" | "cancelled", ids: string[]) =>
+    chunk(ids).map((part) =>
+      tx.update(schema.orders).set({ status, closedDay: day }).where(inArray(schema.orders.id, part)),
+    );
+  const updates = [...closeOrders("filled", filled), ...closeOrders("cancelled", cancelled)];
+  if (updates.length) await tx.batch(updates as unknown as Parameters<typeof tx.batch>[0]);
 }
 
 /** steps 営業日進める。最終日に達したら自動で終了処理をする */
@@ -367,7 +365,7 @@ export async function advanceScenario(scenarioId: string, userId: string, steps:
       await recordEvents(tx, s.id, day, res.events);
       equity.push({ scenarioId: s.id, day, equity: markToMarket(state, (id) => days[i].get(id)?.bar.close) });
     }
-    await tx.insert(schema.equityHistory).values(equity).onConflictDoNothing();
+    await insertRows(tx, schema.equityHistory, equity, true);
     await saveState(tx, s, state, toDay);
     if (toDay === SCENARIO_DAYS) {
       await finishInTx(tx, { ...s, currentDay: toDay }, state, m, "finished");

@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, eq, gt, inArray, lte } from "drizzle-orm";
 import { costScheduleFor, fxFeeFor } from "@/config/game";
-import { db, schema } from "@/lib/db";
+import { chunk, db, schema } from "@/lib/db";
 import type { Dataset } from "@/lib/db/schema";
 import { addDays, alignBars, carryForward, previousWeekday, type AlignedBar, type IsoDate } from "@/lib/engine/calendar";
 import type { CostRates } from "@/lib/engine/costs";
@@ -98,30 +98,36 @@ export async function loadSeries(
   if (ids.length === 0 || toK < fromK) return out;
   const dates = m.cal.slice(calIndex(fromK), calIndex(toK) + 1);
   const last = dates[dates.length - 1];
-  const [bars, divs, fx] = await Promise.all([
-    db
-      .select()
-      .from(schema.dailyBars)
-      .where(
-        and(
-          inArray(schema.dailyBars.instrumentId, [...ids]),
-          gt(schema.dailyBars.date, addDays(dates[0], -LOOKBACK_DAYS)),
-          lte(schema.dailyBars.date, last),
+  // D1 は1文に束縛できる値が100個までなので、銘柄を分けて1回の batch で読む
+  const idChunks = chunk(ids);
+  const rows = await db.batch(
+    idChunks.flatMap((part) => [
+      db
+        .select()
+        .from(schema.dailyBars)
+        .where(
+          and(
+            inArray(schema.dailyBars.instrumentId, part),
+            gt(schema.dailyBars.date, addDays(dates[0], -LOOKBACK_DAYS)),
+            lte(schema.dailyBars.date, last),
+          ),
+        )
+        .orderBy(asc(schema.dailyBars.instrumentId), asc(schema.dailyBars.date)),
+      db
+        .select()
+        .from(schema.dividends)
+        .where(
+          and(
+            inArray(schema.dividends.instrumentId, part),
+            gt(schema.dividends.exDate, previousWeekday(dates[0])),
+            lte(schema.dividends.exDate, last),
+          ),
         ),
-      )
-      .orderBy(asc(schema.dailyBars.instrumentId), asc(schema.dailyBars.date)),
-    db
-      .select()
-      .from(schema.dividends)
-      .where(
-        and(
-          inArray(schema.dividends.instrumentId, [...ids]),
-          gt(schema.dividends.exDate, previousWeekday(dates[0])),
-          lte(schema.dividends.exDate, last),
-        ),
-      ),
-    loadFx(dates, m.dataset),
-  ]);
+    ]) as unknown as Parameters<typeof db.batch>[0],
+  );
+  const bars = rows.filter((_, i) => i % 2 === 0).flat() as (typeof schema.dailyBars.$inferSelect)[];
+  const divs = rows.filter((_, i) => i % 2 === 1).flat() as (typeof schema.dividends.$inferSelect)[];
+  const fx = await loadFx(dates, m.dataset);
 
   const rawBy = new Map<number, typeof bars>();
   for (const b of bars) {
