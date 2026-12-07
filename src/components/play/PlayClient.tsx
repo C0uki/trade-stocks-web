@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ABANDON_PENALTY_SCORE } from "@/config/game";
-import { api } from "@/lib/client";
+import { api, fetchInstrument, fetchMarket, fetchView, finishScenario } from "@/lib/client";
 import { pct, rate, ratio, tone, yen } from "@/lib/format";
 import type { InstrumentView, MarketRow, ScenarioView } from "@/lib/game/views";
 import { ja } from "@/lib/i18n/ja";
@@ -13,33 +13,57 @@ import { OrderForm } from "./OrderForm";
 import { Portfolio } from "./Portfolio";
 import { PriceChart } from "./PriceChart";
 
-type Props = { id: string; initial: ScenarioView; initialMarket: MarketRow[] };
+type Props = { id: string; initial: ScenarioView };
 
-export function PlayClient({ id, initial, initialMarket }: Props) {
+export function PlayClient({ id, initial }: Props) {
   const router = useRouter();
   const [view, setView] = useState<ScenarioView>(initial);
-  const [market, setMarket] = useState<MarketRow[]>(initialMarket);
-  const [selected, setSelected] = useState<number | null>(
-    () =>
-      initial.positions[0]?.instrumentId ?? initialMarket.find((r) => r.kind === "etf")?.id ?? initialMarket[0]?.id ?? null,
-  );
+  const [market, setMarket] = useState<MarketRow[]>([]);
+  const [selected, setSelected] = useState<number | null>(initial.positions[0]?.instrumentId ?? null);
+  /** 終了処理の進み具合（0〜100） */
+  const [finishing, setFinishing] = useState<number | null>(initial.finishing ? 0 : null);
   const [detail, setDetail] = useState<InstrumentView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    const [v, m] = await Promise.all([
-      api<ScenarioView>(`/api/scenarios/${id}`),
-      api<MarketRow[]>(`/api/scenarios/${id}/market`),
-    ]);
-    setView(v);
+  const showMarket = useCallback((m: MarketRow[]) => {
     setMarket(m);
-  }, [id]);
+    setSelected((cur) => cur ?? m.find((r) => r.kind === "etf")?.id ?? m[0]?.id ?? null);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const v = await fetchView(id);
+    setView(v);
+    showMarket(await fetchMarket(id, v.instrumentCount));
+  }, [id, showMarket]);
+
+  useEffect(() => {
+    fetchMarket(id, initial.instrumentCount)
+      .then(showMarket)
+      .catch((e: Error) => setError(e.message));
+  }, [id, initial.instrumentCount, showMarket]);
+
+  const finish = useCallback(async () => {
+    setFinishing(0);
+    await finishScenario(id, (step, total) => setFinishing(Math.round((step / total) * 100)));
+    router.push(`/result/${id}`);
+  }, [id, router]);
+
+  // 終了処理の途中で画面を閉じていたら、続きから進める
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (!initial.finishing || resumed.current) return;
+    resumed.current = true;
+    finish().catch((e: Error) => {
+      setFinishing(null);
+      setError(e.message);
+    });
+  }, [initial.finishing, finish]);
 
   useEffect(() => {
     if (selected == null) return;
     let cancelled = false;
-    api<InstrumentView>(`/api/scenarios/${id}/instruments/${selected}`)
+    fetchInstrument(id, selected)
       .then((d) => {
         if (!cancelled) setDetail(d);
       })
@@ -62,6 +86,12 @@ export function PlayClient({ id, initial, initialMarket }: Props) {
     setError(null);
     try {
       await fn();
+    } catch (e) {
+      setError((e as Error).message);
+      setFinishing(null);
+    }
+    // 途中で失敗しても、進んだぶんは画面に反映する
+    try {
       await refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -70,10 +100,13 @@ export function PlayClient({ id, initial, initialMarket }: Props) {
     }
   }
 
+  // 1回のリクエストを軽くするため、何日進めるときも1日ずつ送る
   const advance = (steps: number) =>
     act(async () => {
-      const r = await api<{ finished: boolean }>(`/api/scenarios/${id}/advance`, { body: { steps } });
-      if (r.finished) router.push(`/result/${id}`);
+      for (let i = 0; i < steps; i++) {
+        const r = await api<{ finishing: boolean }>(`/api/scenarios/${id}/advance`, { body: { steps: 1 } });
+        if (r.finishing) return finish();
+      }
     });
 
   const ret = view.equity / view.initialCash - 1;
@@ -114,20 +147,20 @@ export function PlayClient({ id, initial, initialMarket }: Props) {
         <div className="ml-auto flex flex-wrap gap-2">
           {active ? (
             <>
-              <button className="btn btn-primary" disabled={busy} onClick={() => advance(1)} data-testid="next1">
+              <button className="btn btn-primary" disabled={busy || finishing !== null} onClick={() => advance(1)} data-testid="next1">
                 {ja.play.next1}
               </button>
-              <button className="btn" disabled={busy} onClick={() => advance(5)} data-testid="next5">
+              <button className="btn" disabled={busy || finishing !== null} onClick={() => advance(5)} data-testid="next5">
                 {ja.play.next5}
               </button>
               <button
                 className="btn btn-danger"
-                disabled={busy}
+                disabled={busy || finishing !== null}
                 onClick={() => {
                   if (!confirm(ja.play.abandonConfirm(view.mode, ABANDON_PENALTY_SCORE))) return;
                   act(async () => {
                     await api(`/api/scenarios/${id}/abandon`, { method: "POST" });
-                    router.push(`/result/${id}`);
+                    await finish();
                   });
                 }}
               >
@@ -140,6 +173,11 @@ export function PlayClient({ id, initial, initialMarket }: Props) {
             </Link>
           )}
         </div>
+        {finishing !== null && (
+          <p className="w-full text-sm text-muted" role="status">
+            {ja.play.finishing(finishing)}
+          </p>
+        )}
         {error && <p className="w-full text-sm text-down">{error}</p>}
         {active && (view.margin.call || view.margin.forceClose) && (
           <p
@@ -209,7 +247,7 @@ export function PlayClient({ id, initial, initialMarket }: Props) {
               scenarioId={id}
               instrument={detail}
               view={view}
-              disabled={!active || busy}
+              disabled={!active || busy || finishing !== null}
               onPlaced={refresh}
             />
           ) : null}

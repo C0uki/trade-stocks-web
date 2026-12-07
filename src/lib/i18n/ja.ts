@@ -47,6 +47,7 @@ export const ja = {
     result: "結果",
   },
   play: {
+    finishing: (percent: number) => `成績を計算しています…（${percent}%）`,
     day: (k: number, total: number) => `${k} / ${total} 日目`,
     next1: "1日進む",
     next5: "1週間進む",

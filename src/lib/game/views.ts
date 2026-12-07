@@ -1,14 +1,15 @@
 import "server-only";
-import { and, asc, desc, eq, gt, lte } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, lte } from "drizzle-orm";
 import { INITIAL_CASH, marginRateFor, SCENARIO_DAYS, TAX_RATE } from "@/config/game";
 import { db, schema } from "@/lib/db";
 import { addDays } from "@/lib/engine/calendar";
 import { EMERGENCY_MARGIN_LEVEL } from "@/lib/engine/engine";
 import { trailingDividendYield, valuationRatios } from "@/lib/engine/fundamentals";
 import { INDEX_BASE, indexToJpy } from "@/lib/engine/pricing";
+import { BARS_PAGE, MARKET_PAGE } from "@/lib/split";
 import { GameError } from "./errors";
-import { costRates, loadScenarioMarket, loadSeries, usesFixedFx, type ScenarioInstrument } from "./market";
-import { getScenarioRow, isInsider, isRevealed } from "./service";
+import { costRates, loadScenarioMarket, loadSeries, usesFixedFx, type ScenarioInstrument, type ScenarioMarket } from "./market";
+import { getScenarioRow, isFinishing, isInsider, isRevealed } from "./service";
 import { dateOfDay, fictionalYear, FIRST_DAY, scenarioCalendar } from "./timeline";
 
 /** 円／ドル先物（1円 ≒ 0.007ドル）のような小さな値も桁を落とさずに出す */
@@ -41,8 +42,7 @@ export async function scenarioView(scenarioId: string, userId: string) {
   const s = await getScenarioRow(scenarioId, userId);
   const revealed = isRevealed(s);
   const cal = scenarioCalendar(s.startDate);
-  const m = await loadScenarioMarket(s.id, cal, s.dataset);
-  const [pos, lev, openOrders, recent, equity] = await Promise.all([
+  const [pos, lev, openOrders, [{ instrumentCount }], finishing] = await Promise.all([
     db.select().from(schema.positions).where(eq(schema.positions.scenarioId, s.id)),
     db.select().from(schema.leveragedPositions).where(eq(schema.leveragedPositions.scenarioId, s.id)),
     db
@@ -51,17 +51,17 @@ export async function scenarioView(scenarioId: string, userId: string) {
       .where(and(eq(schema.orders.scenarioId, s.id), eq(schema.orders.status, "open")))
       .orderBy(asc(schema.orders.createdAt)),
     db
-      .select()
-      .from(schema.ledger)
-      .where(eq(schema.ledger.scenarioId, s.id))
-      .orderBy(desc(schema.ledger.id))
-      .limit(100),
-    db
-      .select()
-      .from(schema.equityHistory)
-      .where(eq(schema.equityHistory.scenarioId, s.id))
-      .orderBy(asc(schema.equityHistory.day)),
+      .select({ instrumentCount: count() })
+      .from(schema.scenarioInstruments)
+      .where(eq(schema.scenarioInstruments.scenarioId, s.id)),
+    s.status === "active" ? isFinishing(s.id) : false,
   ]);
+  const m = await loadScenarioMarket(
+    s.id,
+    cal,
+    s.dataset,
+    [...pos, ...lev, ...openOrders].map((r) => r.instrumentId),
+  );
   const series = await loadSeries(
     m,
     [...pos.map((p) => p.instrumentId), ...lev.map((p) => p.instrumentId)],
@@ -133,7 +133,9 @@ export async function scenarioView(scenarioId: string, userId: string) {
       s.status === "active"
         ? null
         : { finalValue: s.finalValue, benchmarkValue: s.benchmarkValue, score: s.score },
-    instrumentCount: m.instruments.size,
+    instrumentCount,
+    /** 終了処理の途中。画面側が finish を呼んで続きを進める */
+    finishing,
     positions: pos.map((p) => {
       const price = close(p.instrumentId) ?? 0;
       return {
@@ -162,42 +164,77 @@ export async function scenarioView(scenarioId: string, userId: string) {
       fraction: o.fraction,
       placedDay: o.placedDay,
     })),
-    ledger: recent.map((l) => ({
-      id: l.id,
-      day: l.day,
-      date: revealed ? dateOfDay(cal, l.day) : null,
-      kind: l.kind,
-      account: l.account,
-      action: l.action,
-      instrumentId: l.instrumentId,
-      symbol: symbol(l.instrumentId),
-      name: name(l.instrumentId),
-      side: l.side,
-      qty: l.qty,
-      price: l.price,
-      realPrice: realPrice(l.instrumentId, l.price),
-      gross: l.gross,
-      fees: l.fees,
-      tax: l.tax,
-      realizedPnl: l.realizedPnl,
-      note: l.note,
-    })),
+  };
+}
+
+/** 取引の履歴と資産の推移。盤面の本体とは別のリクエストで読む */
+export async function scenarioHistory(scenarioId: string, userId: string) {
+  const s = await getScenarioRow(scenarioId, userId);
+  const revealed = isRevealed(s);
+  const cal = scenarioCalendar(s.startDate);
+  const [recent, equity] = await Promise.all([
+    db
+      .select()
+      .from(schema.ledger)
+      .where(eq(schema.ledger.scenarioId, s.id))
+      .orderBy(desc(schema.ledger.id))
+      .limit(100),
+    db
+      .select()
+      .from(schema.equityHistory)
+      .where(eq(schema.equityHistory.scenarioId, s.id))
+      .orderBy(asc(schema.equityHistory.day)),
+  ]);
+  const m = await loadScenarioMarket(
+    s.id,
+    cal,
+    s.dataset,
+    recent.flatMap((l) => (l.instrumentId ? [l.instrumentId] : [])),
+  );
+  const inst = (id: number | null) => (id ? m.instruments.get(id) : undefined);
+  return {
+    ledger: recent.map((l) => {
+      const i = inst(l.instrumentId);
+      return {
+        id: l.id,
+        day: l.day,
+        date: revealed ? dateOfDay(cal, l.day) : null,
+        kind: l.kind,
+        account: l.account,
+        action: l.action,
+        instrumentId: l.instrumentId,
+        symbol: i?.symbol ?? "",
+        name: i?.name ?? "",
+        side: l.side,
+        qty: l.qty,
+        price: l.price,
+        realPrice: revealed && i && l.price != null ? realPriceText(i, l.price) : null,
+        gross: l.gross,
+        fees: l.fees,
+        tax: l.tax,
+        realizedPnl: l.realizedPnl,
+        note: l.note,
+      };
+    }),
     equityHistory: equity.map((e) => ({ day: e.day, equity: e.equity, benchmark: e.benchmarkEquity })),
   };
 }
 
-export type ScenarioView = Awaited<ReturnType<typeof scenarioView>>;
+/** 盤面の本体と履歴をまとめたもの。サーバーで描くページ用 */
+export async function fullScenarioView(scenarioId: string, userId: string) {
+  const [view, history] = await Promise.all([scenarioView(scenarioId, userId), scenarioHistory(scenarioId, userId)]);
+  return { ...view, ...history };
+}
 
-const MARKET_ORDER = ["JP", "US", "EU", "CRYPTO"];
+export type ScenarioView = Awaited<ReturnType<typeof fullScenarioView>>;
 
-/** 銘柄一覧：当日の指数終値と前日比 */
-export async function marketView(scenarioId: string, userId: string) {
+/** 銘柄一覧の1ページ（MARKET_PAGE 銘柄）：当日の指数終値と前日比 */
+export async function marketView(scenarioId: string, userId: string, page: number) {
   const s = await getScenarioRow(scenarioId, userId);
   const revealed = isRevealed(s);
-  const m = await loadScenarioMarket(s.id, scenarioCalendar(s.startDate), s.dataset);
+  const m = await loadScenarioMarket(s.id, scenarioCalendar(s.startDate), s.dataset, { page, size: MARKET_PAGE });
   const series = await loadSeries(m, [...m.instruments.keys()], s.currentDay - 1, s.currentDay);
-  return [...m.instruments.values()]
-    .map((inst) => {
+  return [...m.instruments.values()].map((inst) => {
       const sr = series.get(inst.id);
       const today = sr?.bars[1];
       const prev = sr?.bars[0];
@@ -213,21 +250,56 @@ export async function marketView(scenarioId: string, userId: string) {
         tradable: today?.tradable ?? false,
         realPrice: revealed && today ? realPriceText(inst, today.close) : null,
       };
-    })
-    .sort((a, b) => MARKET_ORDER.indexOf(a.market) - MARKET_ORDER.indexOf(b.market) || a.symbol.localeCompare(b.symbol));
+  });
 }
 
 export type MarketRow = Awaited<ReturnType<typeof marketView>>[number];
 
-/** 銘柄詳細：開始前1年＋当日までの日足と、当日時点の財務指標 */
-export async function instrumentView(scenarioId: string, userId: string, instrumentId: number) {
+/** to 日目までの BARS_PAGE 日ぶんの日足 */
+async function barsPage(m: ScenarioMarket, instrumentId: number, to: number, revealed: boolean) {
+  const from = Math.max(FIRST_DAY, to - BARS_PAGE + 1);
+  // ponytail: 区切りの直前に45日を超える売買停止があると、その区間の据え置きの足は出ない
+  const series = (await loadSeries(m, [instrumentId], from, to)).get(instrumentId)!;
+  const bars = series.bars.flatMap((b, i) => {
+    if (!b) return [];
+    const day = from + i;
+    return [
+      {
+        day,
+        date: revealed ? dateOfDay(m.cal, day) : null,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: b.volume,
+        tradable: b.tradable,
+      },
+    ];
+  });
+  return { bars, series };
+}
+
+async function instrumentContext(scenarioId: string, userId: string, instrumentId: number) {
   const s = await getScenarioRow(scenarioId, userId);
   const revealed = isRevealed(s);
   const cal = scenarioCalendar(s.startDate);
-  const m = await loadScenarioMarket(s.id, cal, s.dataset);
+  const m = await loadScenarioMarket(s.id, cal, s.dataset, [instrumentId]);
   const inst = m.instruments.get(instrumentId);
   if (!inst) throw new GameError(404, "銘柄が見つかりません");
-  const series = (await loadSeries(m, [instrumentId], FIRST_DAY, s.currentDay)).get(instrumentId)!;
+  return { s, revealed, cal, m, inst };
+}
+
+/** 銘柄詳細の古い日足。before 日目までの1ページ（今の日より先は返さない） */
+export async function instrumentBars(scenarioId: string, userId: string, instrumentId: number, before: number) {
+  const { s, revealed, m } = await instrumentContext(scenarioId, userId, instrumentId);
+  const to = Math.max(FIRST_DAY, Math.min(before, s.currentDay));
+  return { bars: (await barsPage(m, instrumentId, to, revealed)).bars };
+}
+
+/** 銘柄詳細：当日までの直近の日足と、当日時点の財務指標。それより前の日足は instrumentBars */
+export async function instrumentView(scenarioId: string, userId: string, instrumentId: number) {
+  const { s, revealed, cal, m, inst } = await instrumentContext(scenarioId, userId, instrumentId);
+  const { bars, series } = await barsPage(m, instrumentId, s.currentDay, revealed);
   const asOf = dateOfDay(cal, s.currentDay);
   const localClose = series.localClose[series.localClose.length - 1];
   const [divs, reports] = await Promise.all([
@@ -249,22 +321,6 @@ export async function instrumentView(scenarioId: string, userId: string, instrum
   const ratios = localClose ? valuationRatios(reports, asOf, localClose) : { per: null, pbr: null };
   const rates = costRates(inst);
 
-  const bars = series.bars.flatMap((b, i) => {
-    if (!b) return [];
-    const day = FIRST_DAY + i;
-    return [
-      {
-        day,
-        date: revealed ? cal[i] : null,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-        volume: b.volume,
-        tradable: b.tradable,
-      },
-    ];
-  });
   const last = bars[bars.length - 1];
   return {
     id: inst.id,
@@ -278,6 +334,8 @@ export async function instrumentView(scenarioId: string, userId: string, instrum
     marginRate: marginRateFor(inst.kind, inst.sector),
     tradableToday: last?.tradable ?? false,
     bars,
+    /** これより前の日足があれば、その最後の日 */
+    earlier: s.currentDay - BARS_PAGE >= FIRST_DAY ? s.currentDay - BARS_PAGE : null,
     fundamentals: {
       dividendYield: localClose ? trailingDividendYield(divs, asOf, localClose) : null,
       per: ratios.per,

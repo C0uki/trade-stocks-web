@@ -229,6 +229,24 @@ export const scenarios = sqliteTable(
   ],
 );
 
+/** 終了処理を何回かに分けて進めるときの途中経過。行がある間は「終了処理中」で、終わったら消す */
+export const finishProgress = sqliteTable("finish_progress", {
+  scenarioId: text("scenario_id")
+    .primaryKey()
+    .references(() => scenarios.id, { onDelete: "cascade" }),
+  status: text("status", { enum: ["finished", "abandoned"] }).notNull(),
+  /** 処理済みの回数。0 はまだ何もしていない */
+  step: integer("step").notNull().default(0),
+  data: text("data", { mode: "json" }).$type<FinishData>(),
+});
+
+export type FinishData = {
+  finalValue: number;
+  /** ベンチマークに入れる銘柄（先物以外） */
+  spotIds: number[];
+  bench: { equity: number[]; cash: number; preTax: number; cost: number } | null;
+};
+
 /** シナリオに含まれる銘柄と、指数化の基準値（開始日の円換算終値） */
 export const scenarioInstruments = sqliteTable(
   "scenario_instruments",

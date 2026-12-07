@@ -25,9 +25,16 @@ export type ScenarioMarket = {
 /** 据え置きの元になる足を拾うための遡り日数（長期の売買停止に備えて長め） */
 const LOOKBACK_DAYS = 45;
 
-export async function loadScenarioMarket(scenarioId: string, cal: IsoDate[], dataset: Dataset): Promise<ScenarioMarket> {
-  const rows = await db
-    .select({
+export async function loadScenarioMarket(
+  scenarioId: string,
+  cal: IsoDate[],
+  dataset: Dataset,
+  /** 読む銘柄を絞る（ID の一覧か、ID 順のページ）。省略すると全銘柄 */
+  only?: readonly number[] | { page: number; size: number },
+): Promise<ScenarioMarket> {
+  const query = (ids?: number[]) =>
+    db
+      .select({
       id: schema.instruments.id,
       symbol: schema.instruments.symbol,
       name: schema.instruments.name,
@@ -37,10 +44,23 @@ export async function loadScenarioMarket(scenarioId: string, cal: IsoDate[], dat
       sector: schema.instruments.sector,
       basePriceJpy: schema.scenarioInstruments.basePriceJpy,
       baseFx: schema.scenarioInstruments.baseFx,
-    })
-    .from(schema.scenarioInstruments)
-    .innerJoin(schema.instruments, eq(schema.instruments.id, schema.scenarioInstruments.instrumentId))
-    .where(eq(schema.scenarioInstruments.scenarioId, scenarioId));
+      })
+      .from(schema.scenarioInstruments)
+      .innerJoin(schema.instruments, eq(schema.instruments.id, schema.scenarioInstruments.instrumentId))
+      .where(
+        and(
+          eq(schema.scenarioInstruments.scenarioId, scenarioId),
+          ids && inArray(schema.scenarioInstruments.instrumentId, ids),
+        ),
+      );
+  const rows = !only
+    ? await query()
+    : "page" in only
+      ? await query()
+          .orderBy(asc(schema.scenarioInstruments.instrumentId))
+          .limit(only.size)
+          .offset(only.page * only.size)
+      : (await Promise.all(chunk([...new Set(only)]).map((ids) => query(ids)))).flat();
   return { dataset, cal, instruments: new Map(rows.map((r) => [r.id, r])) };
 }
 

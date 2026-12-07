@@ -7,14 +7,14 @@ import { History } from "@/components/play/Portfolio";
 import { StartButton } from "@/components/StartButton";
 import { pct, points, tone, yen } from "@/lib/format";
 import { GameError } from "@/lib/game/errors";
-import { scenarioView } from "@/lib/game/views";
+import { fullScenarioView } from "@/lib/game/views";
 import { ja } from "@/lib/i18n/ja";
 
 export default async function ResultPage({ params }: PageProps<"/result/[id]">) {
   const { id } = await params;
   const userId = (await auth())?.user?.id;
   if (!userId) redirect("/login");
-  const view = await scenarioView(id, userId).catch((e) => {
+  const view = await fullScenarioView(id, userId).catch((e) => {
     if (e instanceof GameError && e.status === 404) notFound();
     throw e;
   });

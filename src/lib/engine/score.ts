@@ -7,21 +7,21 @@ import {
   type EngineContext,
 } from "./engine";
 import type { Order } from "./orders";
+import { emptyTax, settleRealized } from "./tax";
 
 /**
- * ベンチマーク：開始日に全収録資産へ均等に成行買いを出し、最後まで持ち続ける。
- * プレイヤーと同じエンジン（コスト・配当・税・休場）で計算するので条件は完全に同じ。
- * days[0] が1営業日目（最初の約定日）。equity[i] は days[i] の終値での時価評価。
+ * ベンチマークの一部の銘柄ぶん。買って持つだけなので銘柄ごとに独立していて、足し合わせられる。
+ * 税は全銘柄の損益を通算するので、足し合わせたあとに benchmarkFinal でかける
  */
-export function simulateBenchmark(
+export type BenchmarkPart = { equity: number[]; cash: number; preTax: number; cost: number };
+
+export function benchmarkPart(
   instrumentIds: readonly number[],
   days: readonly DayMarket[],
-  initialCash: number,
+  each: number,
   ctx: EngineContext,
-): { finalValue: number; equity: number[] } {
-  if (days.length === 0 || instrumentIds.length === 0) return { finalValue: initialCash, equity: [] };
-  let state = initialState(initialCash);
-  const each = initialCash / instrumentIds.length;
+): BenchmarkPart {
+  let state = initialState(each * instrumentIds.length);
   state.orders = instrumentIds.map(
     (id): Order => ({
       id: `bench-${id}`,
@@ -40,7 +40,42 @@ export function simulateBenchmark(
     equity.push(markToMarket(state, (id) => day.get(id)?.bar.close));
   }
   const last = days[days.length - 1];
-  return { finalValue: liquidationValue(state, (id) => last.get(id)?.bar.close, ctx), equity };
+  return {
+    equity,
+    cash: state.cash,
+    preTax: liquidationValue(state, (id) => last?.get(id)?.bar.close, { ...ctx, taxRate: 0 }),
+    cost: Object.values(state.positions).reduce((a, p) => a + p.costBasis, 0),
+  };
+}
+
+export function addBenchmarkParts(a: BenchmarkPart | null, b: BenchmarkPart): BenchmarkPart {
+  if (!a) return b;
+  return {
+    equity: a.equity.map((v, i) => v + b.equity[i]),
+    cash: a.cash + b.cash,
+    preTax: a.preTax + b.preTax,
+    cost: a.cost + b.cost,
+  };
+}
+
+export function benchmarkFinal(p: BenchmarkPart, taxRate: number): number {
+  return p.preTax - settleRealized(emptyTax(), p.preTax - p.cash - p.cost, taxRate).delta;
+}
+
+/**
+ * ベンチマーク：開始日に全収録資産へ均等に成行買いを出し、最後まで持ち続ける。
+ * プレイヤーと同じエンジン（コスト・配当・税・休場）で計算するので条件は完全に同じ。
+ * days[0] が1営業日目（最初の約定日）。equity[i] は days[i] の終値での時価評価。
+ */
+export function simulateBenchmark(
+  instrumentIds: readonly number[],
+  days: readonly DayMarket[],
+  initialCash: number,
+  ctx: EngineContext,
+): { finalValue: number; equity: number[] } {
+  if (days.length === 0 || instrumentIds.length === 0) return { finalValue: initialCash, equity: [] };
+  const part = benchmarkPart(instrumentIds, days, initialCash / instrumentIds.length, ctx);
+  return { finalValue: benchmarkFinal(part, ctx.taxRate), equity: part.equity };
 }
 
 export function returnRate(finalValue: number, initialCash: number): number {
