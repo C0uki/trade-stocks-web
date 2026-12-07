@@ -6,7 +6,7 @@ import type { Dataset } from "@/lib/db/schema";
 import { addDays, alignBars, carryForward, previousWeekday, type AlignedBar, type IsoDate } from "@/lib/engine/calendar";
 import type { CostRates } from "@/lib/engine/costs";
 import type { DayMarket } from "@/lib/engine/engine";
-import type { Currency, Instrument } from "@/lib/engine/instruments";
+import { CURRENCIES, type Currency, type Instrument } from "@/lib/engine/instruments";
 import { localAmountToIndex, toIndex, toJpy } from "@/lib/engine/pricing";
 import { calIndex } from "./timeline";
 
@@ -78,6 +78,8 @@ export async function loadFx(dates: readonly IsoDate[], dataset: Dataset): Promi
     .where(
       and(
         eq(schema.fxRates.dataset, dataset),
+        // 主キーは (dataset, currency, date)。通貨を指定しないと全期間を読み、D1 の読み取り上限をすぐ超える
+        inArray(schema.fxRates.currency, CURRENCIES.filter((c) => c !== "JPY")),
         gt(schema.fxRates.date, from),
         lte(schema.fxRates.date, dates[dates.length - 1]),
       ),
