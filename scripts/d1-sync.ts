@@ -10,7 +10,6 @@
 import "dotenv/config";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getTableConfig, type SQLiteTable } from "drizzle-orm/sqlite-core";
@@ -43,7 +42,7 @@ const ORDER = [
 
 if (!process.env.DATABASE_URL) throw new Error(".env に DATABASE_URL がありません");
 const pg = postgres(process.env.DATABASE_URL, { max: 1, onnotice: () => {} });
-const wranglerBin = createRequire(import.meta.url).resolve("wrangler/bin/wrangler.js");
+const wranglerBin = join(process.cwd(), "node_modules", "wrangler", "bin", "wrangler.js");
 const work = mkdtempSync(join(tmpdir(), "d1-sync-"));
 
 function wrangler(args: string[]): string {
