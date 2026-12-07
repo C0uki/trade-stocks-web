@@ -3,13 +3,15 @@
  *   npm run import:data                         # 全銘柄
  *   npm run import:data -- --symbols AAPL,7203.T,BTC-USD
  *   npm run import:data -- --from 2015-01-01 --limit 20
+ *   npm run import:data -- --remote              # 本番の D1 に書く（無料プランは1日10万行まで）
  */
 import "dotenv/config";
+import "../d1";
 import { parseArgs } from "node:util";
 import fs from "node:fs";
 import path from "node:path";
 import { and, eq, sql } from "drizzle-orm";
-import { db, schema } from "../../src/lib/db";
+import { db, insertRows, openDb, schema } from "../../src/lib/db";
 import { addDays, toIso } from "../../src/lib/engine/calendar";
 import type { DataProvider } from "./provider";
 import { YahooProvider } from "./providers/yahoo";
@@ -23,6 +25,7 @@ const { values: args } = parseArgs({
     from: { type: "string", default: "2005-01-01" },
     limit: { type: "string" },
     concurrency: { type: "string", default: "3" },
+    remote: { type: "boolean", default: false },
   },
 });
 
@@ -84,20 +87,10 @@ async function importInstrument(e: UniverseEntry) {
     .map((b) => ({ ...b, high: Math.max(b.open, b.high, b.low, b.close), low: Math.min(b.open, b.high, b.low, b.close) }));
   await writeBars(inst.id, bars);
   await writeDividends(inst.id, data.dividends);
-  if (data.splits.length) {
-    await db
-      .insert(schema.splits)
-      .values(data.splits.map((s) => ({ instrumentId: inst.id, ...s })))
-      .onConflictDoNothing();
-  }
+  await insertRows(openDb(), schema.splits, data.splits.map((s) => ({ instrumentId: inst.id, ...s })), true);
   if (provider.fetchFundamentals) {
     const reports = await provider.fetchFundamentals(e.providerSymbol);
-    if (reports.length) {
-      await db
-        .insert(schema.fundamentals)
-        .values(reports.map((r) => ({ instrumentId: inst.id, ...r })))
-        .onConflictDoNothing();
-    }
+    await insertRows(openDb(), schema.fundamentals, reports.map((r) => ({ instrumentId: inst.id, ...r })), true);
   }
   await refreshDateRange(inst.id);
   return data.bars.length;

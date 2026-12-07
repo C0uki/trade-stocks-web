@@ -1,11 +1,16 @@
 /** 市場データを DB に書き込む処理。実データの取り込みと架空データの生成で共通に使う */
 import { and, eq, sql } from "drizzle-orm";
-import { db, schema } from "../../src/lib/db";
+import { chunk, db, insertRows, openDb, schema, type Tx } from "../../src/lib/db";
 import type { Dataset } from "../../src/lib/db/schema";
 import type { IsoDate, RawBar } from "../../src/lib/engine/calendar";
 import type { AssetKind, Currency, Market } from "../../src/lib/engine/instruments";
 
-const BATCH = 2000;
+/** D1 は1文に束縛できる値が100個まで。行を分けた文を、100文ずつの batch にまとめて送る */
+async function writeInBatches<T>(rows: readonly T[], columns: number, statement: (part: T[]) => unknown) {
+  for (const group of chunk(chunk(rows, Math.floor(90 / columns)), 100)) {
+    await db.batch(group.map(statement) as unknown as Parameters<Tx["batch"]>[0]);
+  }
+}
 
 export type InstrumentInput = {
   dataset: Dataset;
@@ -32,10 +37,10 @@ export async function upsertInstrument(e: InstrumentInput) {
 
 /** 日足を書き込む（同じ日付があれば上書き） */
 export async function writeBars(instrumentId: number, bars: readonly RawBar[]) {
-  for (let i = 0; i < bars.length; i += BATCH) {
-    await db
+  await writeInBatches(bars, 7, (part) =>
+    db
       .insert(schema.dailyBars)
-      .values(bars.slice(i, i + BATCH).map((b) => ({ instrumentId, ...b })))
+      .values(part.map((b) => ({ instrumentId, ...b })))
       .onConflictDoUpdate({
         target: [schema.dailyBars.instrumentId, schema.dailyBars.date],
         set: {
@@ -45,29 +50,24 @@ export async function writeBars(instrumentId: number, bars: readonly RawBar[]) {
           close: sql`excluded.close`,
           volume: sql`excluded.volume`,
         },
-      });
-  }
+      }),
+  );
 }
 
 export async function writeDividends(instrumentId: number, dividends: readonly { exDate: IsoDate; amount: number }[]) {
-  for (let i = 0; i < dividends.length; i += BATCH) {
-    await db
-      .insert(schema.dividends)
-      .values(dividends.slice(i, i + BATCH).map((d) => ({ instrumentId, ...d })))
-      .onConflictDoNothing();
-  }
+  await insertRows(openDb(), schema.dividends, dividends.map((d) => ({ instrumentId, ...d })), true);
 }
 
 export async function writeFx(dataset: Dataset, currency: Currency, rows: readonly { date: IsoDate; value: number }[]) {
-  for (let i = 0; i < rows.length; i += BATCH) {
-    await db
+  await writeInBatches(rows, 4, (part) =>
+    db
       .insert(schema.fxRates)
-      .values(rows.slice(i, i + BATCH).map((r) => ({ dataset, currency, date: r.date, jpyPerUnit: r.value })))
+      .values(part.map((r) => ({ dataset, currency, date: r.date, jpyPerUnit: r.value })))
       .onConflictDoUpdate({
         target: [schema.fxRates.dataset, schema.fxRates.currency, schema.fxRates.date],
         set: { jpyPerUnit: sql`excluded.jpy_per_unit` },
-      });
-  }
+      }),
+  );
 }
 
 /** シナリオの対象判定に使う、取り込み済みの最初と最後の日付を更新する */

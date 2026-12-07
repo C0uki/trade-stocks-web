@@ -24,7 +24,7 @@
 
 ## 技術構成
 
-Next.js 16（App Router）/ TypeScript / Postgres + Drizzle / Auth.js（Google・GitHub）/ lightweight-charts / Vitest / Playwright
+Next.js 16（App Router）/ TypeScript / Cloudflare Workers（OpenNext）/ D1（SQLite）+ Drizzle / Auth.js（Google・GitHub）/ lightweight-charts / Vitest / Playwright
 
 ```
 src/lib/engine/   純粋TSのゲームエンジン（DB非依存・ユニットテストの中心）
@@ -42,9 +42,8 @@ scripts/synthetic/  架空データの生成モデル（局面切り替え・3�
 
 ```bash
 npm install
-cp .env.example .env.local   # DATABASE_URL などを設定
-cp .env.local .env           # スクリプト（drizzle-kit・取り込み）も同じ設定を読む
-npm run db:migrate
+cp .env.example .env.local   # AUTH_SECRET などを設定
+npm run db:migrate -- --local   # ローカルの D1 にテーブルを作る（本番は --remote）
 
 # 指数構成銘柄の一覧（universe.json はコミット済み。構成変更時だけ再生成）
 npm run import:universe
@@ -53,18 +52,24 @@ npm run import:universe
 npm run import:data
 npm run import:data -- --symbols AAPL,7203.T,BTC-USD   # 一部だけ
 
-# 架空データの生成（約1分・約70万行。シードが同じなら同じ相場になる）
+# 架空データの生成（全部で約70万行。ローカルの D1 では時間がかかり、--years 3 の約7万行で約2分。シードが同じなら同じ相場になる）
 npm run generate:synthetic
 npm run generate:synthetic -- --add-missing   # あとから足した銘柄（先物など）だけを追加する
 
 npm run dev
 ```
 
+取り込みと生成のスクリプトは、ふつうは `npm run dev` と同じローカルの D1 に書きます。`--remote` を付けると本番の D1 に書きます
+（`npm run import:data -- --remote`。`wrangler login` が必要）。架空データの作り直しは本番にはできず、`--add-missing` だけが使えます。
+決算の取り込みで使う `SEC_CONTACT_EMAIL` などは、`.env` に書くか、コマンドの前に指定します。
+
+以前の Neon（Postgres）から D1 へ写すスクリプトは `npm run d1:sync` です（`.env` の `DATABASE_URL` が必要）。
+
 招待コードは、`ADMIN_EMAILS` に書いたメールアドレスでログインした管理者が `/admin/invites` で発行します。
 受け取った人が設定画面で入力すると、実データで遊べるようになります。
 
 OAuth を設定しなくても、`.env.local` に `AUTH_DEV_LOGIN=1` を入れると名前だけで入れるテストログインが使えます
-（Vercel 上では常に無効）。
+（Vercel と Cloudflare Workers では常に無効）。
 
 ## テスト
 
@@ -88,9 +93,9 @@ E2E はランク戦を最初から最後まで通し、終了前の API レス�
   - 架空銘柄：会社ごとの「ふつうの PER・PBR」と過去1年の株価から作る（未来の株価は使わない）
 - **生存者バイアス**：銘柄は現在の指数構成銘柄です。`index_memberships` は期間（from/to）を持てるので、
   当時の構成銘柄を出せるデータ源に切り替えたときに移行できます。
-- **DB 容量**：日足は単精度で持ち、主キー以外の索引を付けていないので、実データと架空データを合わせて約400MB です。
-  Vercel 経由で作った Neon の Free プランは上限が 512MB（`neon.max_cluster_size`）なので、余裕は約110MB です。
-  足りなくなったら、`--from` で実データの取り込み開始年を遅らせてください。
+- **DB 容量**：日足は単精度で持ち、主キー以外の索引を付けていないので、量が多いのは日足です。
+  D1 の無料プランは、1つの DB が 500MB まで、書き込みが1日10万行までです（`--remote` の取り込みは上限に当たると止まります）。
+  容量が足りなくなったら、`--from` で実データの取り込み開始年を遅らせてください。
 - **先物の実データ**：Yahoo の連結先物（期近のつなぎ足、`scripts/import/universe/futures.ts`）をそのまま使っています。
   乗り換えの日を見分けられないので、さかのぼった補正はしておらず、乗り換えの日に価格が飛ぶことがあります（特に商品）。
   ユーロ・ストックス50は先物が取れないので指数で代用しています。WTI原油はマイナス価格の期間（2020年春）を含むシナリオから外します

@@ -5,10 +5,11 @@
  * 欧州株は無料で取れるデータ源がないので対象外。
  */
 import "dotenv/config";
+import "../../d1";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { and, asc, eq, gte } from "drizzle-orm";
-import { db, schema } from "../../../src/lib/db";
+import { db, insertRows, openDb, schema } from "../../../src/lib/db";
 import { latestPerReportDate, sanitize, splitFactorAfter, type AnnualReport } from "./common";
 import { EdinetClient } from "./edinet";
 import { SecClient } from "./sec";
@@ -17,6 +18,7 @@ const { values: args } = parseArgs({
   options: {
     market: { type: "string", default: "US" },
     symbols: { type: "string" },
+    remote: { type: "boolean", default: false },
   },
 });
 
@@ -75,10 +77,9 @@ for (const inst of targets) {
       if (v.eps === null && v.bps === null) continue;
       rows.push({ instrumentId: inst.id, reportDate: r.reportDate, epsTtm: v.eps, bps: v.bps });
     }
-    await db.transaction(async (tx) => {
-      await tx.delete(schema.fundamentals).where(eq(schema.fundamentals.instrumentId, inst.id));
-      if (rows.length) await tx.insert(schema.fundamentals).values(rows);
-    });
+    // ponytail: 消してから入れるまでは原子的でない。途中で失敗した銘柄は、もう一度実行すれば直る
+    await db.delete(schema.fundamentals).where(eq(schema.fundamentals.instrumentId, inst.id));
+    await insertRows(openDb(), schema.fundamentals, rows);
     if (rows.length) ok++;
     else empty++;
     console.log(`${inst.symbol}: ${rows.length} 件`);

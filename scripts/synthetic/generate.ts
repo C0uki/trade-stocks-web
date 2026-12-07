@@ -7,10 +7,11 @@
  * 先物は別の乱数系列で作るので、同じシードなら --add-missing で足しても既存の銘柄の相場は変わらない。
  */
 import "dotenv/config";
+import { remote } from "../d1";
 import { parseArgs } from "node:util";
 import { and, count, eq } from "drizzle-orm";
 import { SYNTHETIC_EPOCH, SYNTHETIC_YEARS } from "../../src/config/game";
-import { db, schema } from "../../src/lib/db";
+import { db, insertRows, openDb, schema } from "../../src/lib/db";
 import { refreshDateRange, upsertInstrument, writeBars, writeDividends, writeFx } from "../import/writer";
 import { generateWorld } from "./model";
 
@@ -20,10 +21,16 @@ const { values: args } = parseArgs({
     years: { type: "string", default: String(SYNTHETIC_YEARS) },
     force: { type: "boolean", default: false },
     "add-missing": { type: "boolean", default: false },
+    remote: { type: "boolean", default: false },
   },
 });
 
 const addMissing = args["add-missing"];
+// 作り直しは約70万行を消して書くので、D1 の無料プランの1日の書き込み上限で途中で止まり、本番が壊れる
+if (remote && !addMissing) {
+  console.error("本番の D1 には --add-missing でだけ書けます。");
+  process.exit(1);
+}
 const [{ n }] = await db
   .select({ n: count() })
   .from(schema.scenarios)
@@ -45,12 +52,7 @@ if (!addMissing) {
 }
 
 async function writeFundamentals(instrumentId: number, reports: NonNullable<(typeof world.instruments)[number]["fundamentals"]>) {
-  for (let i = 0; i < reports.length; i += 1000) {
-    await db
-      .insert(schema.fundamentals)
-      .values(reports.slice(i, i + 1000).map((r) => ({ instrumentId, ...r })))
-      .onConflictDoNothing();
-  }
+  await insertRows(openDb(), schema.fundamentals, reports.map((r) => ({ instrumentId, ...r })), true);
 }
 
 let rows = 0;

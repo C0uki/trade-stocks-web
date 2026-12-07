@@ -1,0 +1,13 @@
+// 取り込み・生成スクリプトを `--remote` で本番の D1 に繋ぐための設定（デプロイには使わない）
+{
+  "name": "trade-stocks-web-scripts",
+  "compatibility_date": "2026-12-03",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "trade-stocks-web",
+      "database_id": "2cc9fb44-3605-4949-9fcd-15f02f2dcce0",
+      "remote": true
+    }
+  ]
+}

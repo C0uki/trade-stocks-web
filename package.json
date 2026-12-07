@@ -12,7 +12,7 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx scripts/migrate.ts",
+    "db:migrate": "wrangler d1 migrations apply trade-stocks-web",
     "import:universe": "tsx scripts/import/universe/build.ts",
     "import:data": "tsx scripts/import/run.ts",
     "import:fundamentals": "tsx scripts/import/fundamentals/run.ts",
