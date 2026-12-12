@@ -1,5 +1,5 @@
 {
   "redirects": [
-    { "source": "/(.*)", "destination": "https://trade-stocks-web.c0uki.com/$1", "permanent": false }
+    { "source": "/(.*)", "destination": "https://trade-stocks-web.c0uki.com/$1", "permanent": true }
   ]
 }
