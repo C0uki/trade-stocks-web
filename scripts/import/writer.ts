@@ -5,9 +5,9 @@ import type { Dataset } from "../../src/lib/db/schema";
 import type { IsoDate, RawBar } from "../../src/lib/engine/calendar";
 import type { AssetKind, Currency, Market } from "../../src/lib/engine/instruments";
 
-/** D1 は1文に束縛できる値が100個まで。行を分けた文を、100文ずつの batch にまとめて送る */
+/** 1文の束縛値が Postgres の上限（65535）を超えないよう行を分け、20文ずつの batch にまとめて送る */
 async function writeInBatches<T>(rows: readonly T[], columns: number, statement: (part: T[]) => unknown) {
-  for (const group of chunk(chunk(rows, Math.floor(90 / columns)), 100)) {
+  for (const group of chunk(chunk(rows, Math.min(2000, Math.floor(30000 / columns))), 20)) {
     await db.batch(group.map(statement) as unknown as Parameters<Tx["batch"]>[0]);
   }
 }

@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Response } from "@playwright/test";
-import { becomeInsider, login, uid } from "./helpers";
+import { becomeInsider, login, marketRows, uid } from "./helpers";
 
 /** 架空データで、先物の新規売り→返済、追証→強制決済、信用買いを通す */
 
@@ -62,7 +62,7 @@ test("先物の新規売りから返済まで。ランク戦中に実日付・�
 test("証拠金いっぱいに建てると追証が出て、解消しなければ強制決済される", async ({ page }) => {
   await login(page, uid("e2e-call"));
   const { id } = await (await page.request.post("/api/scenarios", { data: { mode: "practice" } })).json();
-  const market: { id: number; kind: string }[] = await (await page.request.get(`/api/scenarios/${id}/market`)).json();
+  const market = await marketRows(page, id);
   const future = market.find((m) => m.kind === "future")!;
   const openLong = (amount: number) =>
     page.request.post(`/api/scenarios/${id}/orders`, {
@@ -99,13 +99,15 @@ test("証拠金いっぱいに建てると追証が出て、解消しなけれ�
     view = await getView(page, id);
   }
   expect(view.leveraged).toHaveLength(0);
-  expect(view.ledger.some((l) => l.kind === "trade" && l.note === "forced")).toBe(true);
+  // 取引履歴は /history で返る
+  const { ledger } = await (await page.request.get(`/api/scenarios/${id}/history`)).json();
+  expect(ledger.some((l: View["ledger"][number]) => l.kind === "trade" && l.note === "forced")).toBe(true);
 });
 
 test("信用買いの注文と、反対向きの新規建ての拒否", async ({ page }) => {
   await login(page, uid("e2e-margin"));
   const { id } = await (await page.request.post("/api/scenarios", { data: { mode: "practice" } })).json();
-  const market: { id: number; kind: string }[] = await (await page.request.get(`/api/scenarios/${id}/market`)).json();
+  const market = await marketRows(page, id);
   const stock = market.find((m) => m.kind === "stock")!;
   const place = (data: Record<string, unknown>) =>
     page.request.post(`/api/scenarios/${id}/orders`, { data: { instrumentId: stock.id, type: "market", ...data } });
@@ -129,9 +131,7 @@ test("実データの先物：S&P500先物を売買でき、マイナス価格�
     const r = await page.request.post("/api/scenarios", { data: { mode: "practice", dataset: "real", startDate } });
     expect(r.ok()).toBeTruthy();
     const { id } = await r.json();
-    const market: { id: number; symbol: string; kind: string }[] = await (
-      await page.request.get(`/api/scenarios/${id}/market`)
-    ).json();
+    const market = await marketRows(page, id);
     return { id, futures: market.filter((m) => m.kind === "future") };
   };
   const covid = await create("2020-02-03");

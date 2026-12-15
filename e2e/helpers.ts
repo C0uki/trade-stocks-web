@@ -30,3 +30,22 @@ export async function becomeInsider(page: Page, browser: Browser) {
 }
 
 export const uid = (prefix: string) => `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+/** 銘柄一覧は小分けで返るので、空のページが来るまで読む */
+export async function marketRows<T = { id: number; kind: string; symbol: string }>(page: Page, id: string): Promise<T[]> {
+  const rows: T[] = [];
+  for (let p = 0; ; p++) {
+    const part: T[] = await (await page.request.get(`/api/scenarios/${id}/market?page=${p}`)).json();
+    if (part.length === 0) return rows;
+    rows.push(...part);
+  }
+}
+
+/** 放棄・最終日のあとの終了処理を、終わるまで進める */
+export async function finishAll(page: Page, id: string) {
+  for (let i = 0; i < 100; i++) {
+    const r = await (await page.request.post(`/api/scenarios/${id}/finish`)).json();
+    if (r.done) return;
+  }
+  throw new Error("終了処理が終わらない");
+}

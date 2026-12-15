@@ -10,7 +10,7 @@ import {
   SCENARIO_DAYS,
   TAX_RATE,
 } from "@/config/game";
-import { chunk, db, insertRows, schema, type Tx } from "@/lib/db";
+import { chunk, db, insertRows, query, schema, type Tx } from "@/lib/db";
 import type { Dataset } from "@/lib/db/schema";
 import { addDays, isWeekday, nextWeekday, parseIso, type IsoDate } from "@/lib/engine/calendar";
 import {
@@ -121,26 +121,18 @@ export async function createScenario(
   if (eligible.length === 0) throw new GameError(503, "この期間に使える銘柄がありません");
 
   // 基準値＝開始日の円換算終値（開始日以前で最新の終値）
-  // （SQLite は max() と一緒に選んだ列を、その最大の行から返す。銘柄ごとの最新の終値になる）
-  const closes = (
-    await db.batch(
-      chunk(eligible.map((e) => e.id)).map((ids) =>
-        db
-          .select({ instrumentId: schema.dailyBars.instrumentId, close: schema.dailyBars.close, last: max(schema.dailyBars.date) })
-          .from(schema.dailyBars)
-          .where(
-            and(
-              inArray(schema.dailyBars.instrumentId, ids),
-              lte(schema.dailyBars.date, day0),
-              gt(schema.dailyBars.date, addDays(day0, -45)),
-            ),
-          )
-          .groupBy(schema.dailyBars.instrumentId),
-      ) as unknown as Parameters<typeof db.batch>[0],
-    )
-  ).flat() as { instrumentId: number; close: number }[];
+  const closes = await query<{ instrument_id: number; close: number }>(sql`
+    select distinct on (instrument_id) instrument_id, close
+    from ${schema.dailyBars}
+    where instrument_id in (${sql.join(
+      eligible.map((e) => sql`${e.id}`),
+      sql`, `,
+    )})
+      and date <= ${day0} and date > ${addDays(day0, -45)}
+    order by instrument_id, date desc
+  `);
   const fx = await loadFx([day0], dataset);
-  const closeBy = new Map(closes.map((r) => [r.instrumentId, r.close]));
+  const closeBy = new Map(closes.map((r) => [Number(r.instrument_id), Number(r.close)]));
   const members = eligible.flatMap((e) => {
     const c = closeBy.get(e.id);
     const r = fx[e.currency][0];
@@ -466,11 +458,11 @@ export async function finishStep(scenarioId: string, userId: string): Promise<{ 
       .update(schema.scenarios)
       .set({ status: p.status, finalValue: data.finalValue, benchmarkValue, score, finishedAt: new Date() })
       .where(eq(schema.scenarios.id, s.id)),
-    // 日ごとの値は JSON で1つにまとめて渡し、1文で書く（D1 は1回の呼び出しで使える問い合わせ数に上限がある）
+    // 日ごとの値は JSON で1つにまとめて渡し、1文で書く（日数分の問い合わせを往復させない）
     db
       .update(schema.equityHistory)
       .set({
-        benchmarkEquity: sql`(select value from json_each(${JSON.stringify(equity)}) where key = ${schema.equityHistory.day} - 1)`,
+        benchmarkEquity: sql`((${JSON.stringify(equity)})::jsonb ->> (${schema.equityHistory.day} - 1))::float8`,
       })
       .where(and(eq(schema.equityHistory.scenarioId, s.id), gt(schema.equityHistory.day, 0))),
     db
