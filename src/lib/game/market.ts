@@ -78,7 +78,7 @@ export async function loadFx(dates: readonly IsoDate[], dataset: Dataset): Promi
     .where(
       and(
         eq(schema.fxRates.dataset, dataset),
-        // 主キーは (dataset, currency, date)。通貨を指定しないと全期間を読み、D1 の読み取り上限をすぐ超える
+        // 主キーは (dataset, currency, date)。通貨を指定しないと全期間を読んでしまう
         inArray(schema.fxRates.currency, CURRENCIES.filter((c) => c !== "JPY")),
         gt(schema.fxRates.date, from),
         lte(schema.fxRates.date, dates[dates.length - 1]),
@@ -120,7 +120,7 @@ export async function loadSeries(
   if (ids.length === 0 || toK < fromK) return out;
   const dates = m.cal.slice(calIndex(fromK), calIndex(toK) + 1);
   const last = dates[dates.length - 1];
-  // D1 は1文に束縛できる値が100個までなので、銘柄を分けて1回の batch で読む
+  // 銘柄を分けて1回の batch で読む（往復を1回にする）
   const idChunks = chunk(ids);
   const rows = await db.batch(
     idChunks.flatMap((part) => [

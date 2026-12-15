@@ -3,10 +3,8 @@
  *   npm run import:data                         # 全銘柄
  *   npm run import:data -- --symbols AAPL,7203.T,BTC-USD
  *   npm run import:data -- --from 2015-01-01 --limit 20
- *   npm run import:data -- --remote              # 本番の D1 に書く（無料プランは1日10万行まで）
  */
 import "dotenv/config";
-import "../d1";
 import { parseArgs } from "node:util";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,7 +23,6 @@ const { values: args } = parseArgs({
     from: { type: "string", default: "2005-01-01" },
     limit: { type: "string" },
     concurrency: { type: "string", default: "3" },
-    remote: { type: "boolean", default: false },
   },
 });
 

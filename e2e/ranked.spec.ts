@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Response } from "@playwright/test";
-import { becomeInsider, login, uid } from "./helpers";
+import { becomeInsider, finishAll, login, uid } from "./helpers";
 
 /**
  * ランク戦を最初から最後まで通す（架空銘柄・実データの両方）。
@@ -139,6 +139,7 @@ test("ランク戦の放棄は -20pt 以下、練習モードの放棄は補正�
     // 現金のまま1日進めてから放棄（補正がなければ、市場が下がった日はプラスのスコアになる）
     expect((await page.request.post(`/api/scenarios/${id}/advance`, { data: { steps: 1 } })).ok()).toBeTruthy();
     expect((await page.request.post(`/api/scenarios/${id}/abandon`)).ok()).toBeTruthy();
+    await finishAll(page, id);
     const v = await (await page.request.get(`/api/scenarios/${id}`)).json();
     expect(v.status).toBe("abandoned");
     expect(v.result.finalValue).toBe(10_000_000);

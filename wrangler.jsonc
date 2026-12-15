@@ -13,13 +13,8 @@
     // Auth.js が Workers の Host ヘッダー（trade-stocks-web.c0uki.com）を信用する
     "AUTH_TRUST_HOST": "true"
   },
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "trade-stocks-web",
-      "database_id": "2cc9fb44-3605-4949-9fcd-15f02f2dcce0",
-      "migrations_dir": "drizzle"
-    }
-  ],
+  // DB は Neon（Postgres）。接続文字列はシークレット DATABASE_URL（wrangler secret put DATABASE_URL）
+  // Neon は米国東部にあるので、Worker を DB の近くで動かして往復を短くする
+  "placement": { "mode": "smart" },
   "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "trade-stocks-web" }]
 }

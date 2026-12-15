@@ -1,19 +1,47 @@
 {
   "version": "7",
-  "dialect": "sqlite",
+  "dialect": "postgresql",
   "entries": [
     {
       "idx": 0,
-      "version": "6",
-      "when": 1796279448818,
-      "tag": "0000_mushy_white_queen",
+      "version": "7",
+      "when": 1792653844401,
+      "tag": "0000_last_sersi",
       "breakpoints": true
     },
     {
       "idx": 1,
-      "version": "6",
-      "when": 1796610807802,
-      "tag": "0001_cool_greymalkin",
+      "version": "7",
+      "when": 1792654095454,
+      "tag": "0001_equity_benchmark",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1792661071167,
+      "tag": "0002_synthetic_and_invites",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1792710842462,
+      "tag": "0003_daily_bars_compact",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1792987865817,
+      "tag": "0004_margin_and_futures",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797309962080,
+      "tag": "0005_finish_progress",
       "breakpoints": true
     }
   ]

@@ -12,17 +12,18 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "wrangler d1 migrations apply trade-stocks-web",
+    "db:migrate": "tsx scripts/migrate.ts",
     "import:universe": "tsx scripts/import/universe/build.ts",
     "import:data": "tsx scripts/import/run.ts",
     "import:fundamentals": "tsx scripts/import/fundamentals/run.ts",
     "seed:dev": "tsx scripts/seed-dev.ts",
     "generate:synthetic": "tsx scripts/synthetic/generate.ts",
-    "d1:sync": "tsx scripts/d1-sync.ts",
-    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview"
+    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
+    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy"
   },
   "dependencies": {
     "@auth/drizzle-adapter": "^1.11.3",
+    "@neondatabase/serverless": "^1.2.2",
     "drizzle-orm": "^0.45.4",
     "lightweight-charts": "^5.2.1",
     "next": "16.4.6",
@@ -35,6 +36,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@opennextjs/cloudflare": "^1.20.19",
     "@playwright/test": "^1.64.1",
     "@tailwindcss/turbopack": "^4",
     "@types/node": "^22.20.5",
@@ -51,7 +53,6 @@
     "tsx": "^4.23.15",
     "typescript": "^5",
     "vitest": "^5.0.5",
-    "@opennextjs/cloudflare": "^1.20.19",
     "wrangler": "^4.170.0"
   }
 }

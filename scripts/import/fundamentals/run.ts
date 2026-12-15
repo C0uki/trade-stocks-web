@@ -5,7 +5,6 @@
  * 欧州株は無料で取れるデータ源がないので対象外。
  */
 import "dotenv/config";
-import "../../d1";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { and, asc, eq, gte } from "drizzle-orm";
@@ -18,7 +17,6 @@ const { values: args } = parseArgs({
   options: {
     market: { type: "string", default: "US" },
     symbols: { type: "string" },
-    remote: { type: "boolean", default: false },
   },
 });
 

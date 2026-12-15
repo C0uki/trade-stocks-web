@@ -34,7 +34,7 @@ if (devLoginEnabled) {
   );
 }
 
-// D1 はリクエストごとに開くので、設定もリクエストごとに作る（アダプタは db の実体を要求する）
+// DB はリクエストの環境（Workers のシークレット）から開くので、設定もリクエストごとに作る（アダプタは db の実体を要求する）
 export const { handlers, auth, signIn, signOut } = NextAuth(() => ({
   adapter: DrizzleAdapter(openDb(), {
     usersTable: schema.users,
