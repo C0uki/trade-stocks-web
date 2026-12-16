@@ -1,0 +1,1 @@
+ALTER TABLE "finish_progress" ADD COLUMN "updated_at" timestamp with time zone DEFAULT now() NOT NULL;

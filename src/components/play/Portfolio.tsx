@@ -156,15 +156,17 @@ function Orders({ view, onChanged }: { view: ScenarioView; onChanged: () => void
             <td className="num">{o.fraction ? `${o.fraction * 100}%` : yen(o.amount)}</td>
             <td className="text-muted">{dayLabel(o.placedDay)}</td>
             <td>
-              <button
-                className="text-sm text-down hover:underline"
-                onClick={async () => {
-                  await api(`/api/scenarios/${view.id}/orders/${o.id}`, { method: "DELETE" });
-                  onChanged();
-                }}
-              >
-                {ja.play.cancel}
-              </button>
+              {!view.agentName && (
+                <button
+                  className="text-sm text-down hover:underline"
+                  onClick={async () => {
+                    await api(`/api/scenarios/${view.id}/orders/${o.id}`, { method: "DELETE" });
+                    onChanged();
+                  }}
+                >
+                  {ja.play.cancel}
+                </button>
+              )}
             </td>
           </tr>
         ))}

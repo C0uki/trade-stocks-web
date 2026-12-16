@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, gt, lte } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, isNotNull, lte, sql } from "drizzle-orm";
 import { INITIAL_CASH, marginRateFor, SCENARIO_DAYS, TAX_RATE } from "@/config/game";
 import { db, schema } from "@/lib/db";
 import { addDays } from "@/lib/engine/calendar";
@@ -106,6 +106,11 @@ export async function scenarioView(scenarioId: string, userId: string) {
     mode: s.mode,
     dataset: s.dataset,
     status: s.status,
+    /** AI のシナリオなら AI の名前。画面からは観戦だけ */
+    agentName: s.agentName,
+    /** 自分のシナリオか（AI のシナリオは他の人も観戦できる） */
+    isOwner: s.userId === userId,
+    ownerName: s.agentName ? await ownerName(s.userId) : null,
     currentDay: s.currentDay,
     totalDays: SCENARIO_DAYS,
     revealed,
@@ -347,6 +352,35 @@ export async function instrumentView(scenarioId: string, userId: string, instrum
 
 export type InstrumentView = Awaited<ReturnType<typeof instrumentView>>;
 
+async function ownerName(userId: string): Promise<string> {
+  const [u] = await db
+    .select({ nickname: schema.users.nickname, name: schema.users.name })
+    .from(schema.users)
+    .where(eq(schema.users.id, userId));
+  return u?.nickname ?? u?.name ?? "名無し";
+}
+
+/** 観戦できる AI のシナリオ（進行中のものを新しい順に） */
+export async function activeAiScenarios(limit = 20) {
+  const s = schema.scenarios;
+  const u = schema.users;
+  const rows = await db
+    .select({
+      id: s.id,
+      mode: s.mode,
+      agentName: s.agentName,
+      currentDay: s.currentDay,
+      createdAt: s.createdAt,
+      owner: sql<string>`coalesce(${u.nickname}, ${u.name}, '名無し')`,
+    })
+    .from(s)
+    .innerJoin(u, eq(u.id, s.userId))
+    .where(and(isNotNull(s.agentName), eq(s.status, "active")))
+    .orderBy(desc(s.createdAt))
+    .limit(limit);
+  return rows.map((r) => ({ ...r, agentName: r.agentName ?? "" }));
+}
+
 /** 自分のシナリオ一覧 */
 export async function myScenarios(userId: string) {
   const rows = await db
@@ -366,6 +400,7 @@ export async function myScenarios(userId: string) {
         mode: s.mode,
         dataset: s.dataset,
         status: s.status,
+        agentName: s.agentName,
         currentDay: s.currentDay,
         score: s.score,
         finalValue: s.finalValue,

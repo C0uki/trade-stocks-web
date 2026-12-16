@@ -39,7 +39,9 @@ export default async function Home() {
             </Link>
           ) : (
             datasets.map((d) => {
-              const active = scenarios.find((s) => s.dataset === d && s.mode === "ranked" && s.status === "active");
+              const active = scenarios.find(
+                (s) => s.dataset === d && s.mode === "ranked" && s.status === "active" && !s.agentName,
+              );
               return active ? (
                 <Link key={d} href={`/play/${active.id}`} className="btn btn-primary">
                   {ja.home.continueRanked(ja.dataset[d])}（{ja.home.dayN(active.currentDay)}）
@@ -81,7 +83,10 @@ export default async function Home() {
                   <tbody>
                     {scenarios.map((s) => (
                       <tr key={s.id}>
-                        <td>{s.mode === "ranked" ? ja.scenario.ranked : ja.scenario.practice}</td>
+                        <td>
+                          {s.mode === "ranked" ? ja.scenario.ranked : ja.scenario.practice}
+                          {s.agentName && <span className="ml-1 text-xs text-muted">{ja.ai.badge(s.agentName)}</span>}
+                        </td>
                         <td>{ja.dataset[s.dataset]}</td>
                         <td>{ja.scenario.status[s.status]}</td>
                         <td className="text-muted">
