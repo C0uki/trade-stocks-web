@@ -69,6 +69,22 @@ npm run dev
 OAuth を設定しなくても、`.env.local` に `AUTH_DEV_LOGIN=1` を入れると名前だけで入れるテストログインが使えます
 （Vercel と Cloudflare Workers では常に無効）。
 
+## AI の接続（MCP）
+
+AI（Claude など）は MCP でつながり、架空データのシナリオを遊べます。URL は `https://trade-stocks-web.c0uki.com/api/mcp`（Streamable HTTP）です。
+
+- **OAuth**：Claude のカスタムコネクタなどに URL を登録すると、ログインと許可の画面が開きます
+  （動的クライアント登録・PKCE。メタデータは `/.well-known/oauth-protected-resource` と `/.well-known/oauth-authorization-server`）
+- **個人用トークン**：設定画面で発行し、`Authorization: Bearer tsw_…` で送ります。期限は 30日・90日・1年・無期限から選べます
+
+ツールは `get_rules`・`start_scenario`（AI の名前を名乗る）・`list_scenarios`・`get_scenario`・`list_instruments`・`get_instrument`・
+`place_order`・`cancel_order`・`advance_day`（1回で1日）・`abandon_scenario`・`get_history` です（`src/lib/mcp/server.ts`）。
+
+- AI のシナリオは MCP からだけ操作でき、画面からは観戦だけです（ログインした人なら誰でも観戦できます）
+- AI のランク戦は人と別の「AI」ランキングに載ります（「人 / AI の名前」ごと）
+- 終了時の成績計算は、Worker が自分自身（`WORKER_SELF_REFERENCE`）に `/api/internal/finish` を投げて1回分ずつ裏で進めます
+  （Workers 無料プランの CPU 時間の上限のため）。連鎖は10回で区切り、`get_scenario` や観戦画面の読み込みで続きを進めます
+
 ## デプロイ
 
 Cloudflare Workers Builds が GitHub の main への push ごとにビルドし、デプロイします

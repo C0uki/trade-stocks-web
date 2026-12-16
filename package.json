@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@auth/drizzle-adapter": "^1.11.3",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@neondatabase/serverless": "^1.2.2",
     "drizzle-orm": "^0.45.4",
     "lightweight-charts": "^5.2.1",

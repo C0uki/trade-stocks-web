@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gt, gte, inArray, lte, max, min, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lte, max, min, ne, or, sql } from "drizzle-orm";
 import {
   ABANDON_PENALTY_SCORE,
   INITIAL_CASH,
@@ -30,6 +30,18 @@ import { costRates, loadFx, loadScenarioMarket, loadSeries, toDayMarkets, type S
 import { scenarioCalendar } from "./timeline";
 
 type ScenarioRow = typeof schema.scenarios.$inferSelect;
+
+/**
+ * 操作の経路。AI のシナリオ（agentName あり）は MCP からだけ、人のシナリオは画面からだけ操作できる
+ */
+export type Via = "web" | "mcp";
+
+/** AI の名前：前後の空白を除いて 1〜32 文字 */
+export function normalizeAgentName(name: string): string {
+  const n = name.normalize("NFKC").trim().replace(/\s+/g, " ");
+  if (n.length < 1 || n.length > 32) throw new GameError(400, "AI の名前は1〜32文字にしてください");
+  return n;
+}
 
 /** 直近のデータは未確定のことがあるので、シナリオの終わりはこれより前にする */
 const RECENT_MARGIN_DAYS = 30;
@@ -78,9 +90,11 @@ function randomWeekday(lo: IsoDate, hi: IsoDate): IsoDate {
 
 export async function createScenario(
   userId: string,
-  input: { mode: "ranked" | "practice"; dataset: Dataset; startDate?: IsoDate; showReal?: boolean },
+  input: { mode: "ranked" | "practice"; dataset: Dataset; startDate?: IsoDate; showReal?: boolean; agentName?: string },
 ): Promise<string> {
   const { dataset } = input;
+  const agentName = input.agentName == null ? null : normalizeAgentName(input.agentName);
+  if (agentName && dataset !== "synthetic") throw new GameError(400, "AI が遊べるのは架空データだけです");
   if (dataset === "real" && !(await isInsider(userId))) {
     throw new GameError(403, "実データで遊べるのは招待された人だけです");
   }
@@ -150,9 +164,17 @@ export async function createScenario(
             eq(schema.scenarios.dataset, dataset),
             eq(schema.scenarios.mode, "ranked"),
             eq(schema.scenarios.status, "active"),
+            agentName ? isNotNull(schema.scenarios.agentName) : isNull(schema.scenarios.agentName),
           ),
         );
-      if (active) throw new GameError(409, "進行中のランク戦があります。終えるか放棄してから始めてください");
+      if (active) {
+        throw new GameError(
+          409,
+          agentName
+            ? `進行中の AI のランク戦（${active.id}）があります。終えるか放棄してから始めてください`
+            : "進行中のランク戦があります。終えるか放棄してから始めてください",
+        );
+      }
     }
     const [s] = await tx
       .insert(schema.scenarios)
@@ -163,6 +185,7 @@ export async function createScenario(
         showReal: input.mode === "practice" && !!input.showReal,
         startDate: day0,
         cash: INITIAL_CASH,
+        agentName,
       })
       .returning({ id: schema.scenarios.id });
     await insertRows(tx, schema.scenarioInstruments, members.map((m) => ({ scenarioId: s.id, ...m })));
@@ -171,13 +194,17 @@ export async function createScenario(
   });
 }
 
-async function lockScenario(tx: Tx, scenarioId: string, userId: string): Promise<ScenarioRow> {
+/** 操作するためにシナリオを読む。持ち主で、経路（画面か MCP か）がシナリオの種類に合うときだけ。via を省くとどちらからでも（終了処理） */
+async function lockScenario(tx: Tx, scenarioId: string, userId: string, via?: Via): Promise<ScenarioRow> {
   if (!UUID.test(scenarioId)) throw new GameError(404, "シナリオが見つかりません");
   const [s] = await tx
     .select()
     .from(schema.scenarios)
     .where(and(eq(schema.scenarios.id, scenarioId), eq(schema.scenarios.userId, userId)));
-  return checkAccess(s, userId);
+  const row = await checkAccess(s, userId);
+  if (via === "web" && row.agentName) throw new GameError(403, "AI のシナリオは画面からは操作できません（観戦だけできます）");
+  if (via === "mcp" && !row.agentName) throw new GameError(403, "MCP から操作できるのは AI のシナリオだけです");
+  return row;
 }
 
 /** 実データのシナリオは、持ち主が今も身内のときだけ触れる（取り消された人には存在しないものとして扱う） */
@@ -198,12 +225,19 @@ export async function isInsider(userId: string): Promise<boolean> {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** 見るためにシナリオを読む。自分のシナリオに加えて、AI のシナリオはログインした人なら誰でも観戦できる */
 export async function getScenarioRow(scenarioId: string, userId: string): Promise<ScenarioRow> {
   if (!UUID.test(scenarioId)) throw new GameError(404, "シナリオが見つかりません");
   const [s] = await db
     .select()
     .from(schema.scenarios)
-    .where(and(eq(schema.scenarios.id, scenarioId), eq(schema.scenarios.userId, userId)));
+    .where(
+      and(
+        eq(schema.scenarios.id, scenarioId),
+        or(eq(schema.scenarios.userId, userId), isNotNull(schema.scenarios.agentName)),
+      ),
+    );
+  if (s && s.userId !== userId) return s; // AI のシナリオは架空データだけ
   return checkAccess(s, userId);
 }
 
@@ -345,9 +379,9 @@ const heldIds = (state: PortfolioState) => [
 ];
 
 /** steps 営業日進める。最終日に達したら終了処理中にする（続きは finishStep） */
-export async function advanceScenario(scenarioId: string, userId: string, steps: number) {
+export async function advanceScenario(scenarioId: string, userId: string, steps: number, via: Via) {
   return db.transaction(async (tx) => {
-    const s = await lockScenario(tx, scenarioId, userId);
+    const s = await lockScenario(tx, scenarioId, userId, via);
     if (s.status !== "active" || (await isFinishing(s.id))) throw new GameError(409, "このシナリオは終了しています");
     const toDay = Math.min(s.currentDay + steps, SCENARIO_DAYS);
     if (toDay <= s.currentDay) throw new GameError(409, "これ以上進めません");
@@ -378,8 +412,8 @@ export async function advanceScenario(scenarioId: string, userId: string, steps:
 }
 
 /** 放棄を受け付ける。成績の確定は finishStep で行う */
-export async function abandonScenario(scenarioId: string, userId: string) {
-  const s = await lockScenario(db as unknown as Tx, scenarioId, userId);
+export async function abandonScenario(scenarioId: string, userId: string, via: Via) {
+  const s = await lockScenario(db as unknown as Tx, scenarioId, userId, via);
   if (s.status !== "active") throw new GameError(409, "このシナリオは終了しています");
   await db.insert(schema.finishProgress).values({ scenarioId: s.id, status: "abandoned" }).onConflictDoNothing();
 }
@@ -400,7 +434,7 @@ export async function finishStep(scenarioId: string, userId: string): Promise<{ 
   const save = (data: schema.FinishData) =>
     db
       .update(schema.finishProgress)
-      .set({ step: p.step + 1, data })
+      .set({ step: p.step + 1, data, updatedAt: new Date() })
       .where(and(eq(schema.finishProgress.scenarioId, s.id), eq(schema.finishProgress.step, p.step)));
   const total = (data: schema.FinishData) => 2 + Math.ceil(data.spotIds.length / BENCH_PAGE);
 
@@ -487,9 +521,9 @@ export type PlaceOrderInput = {
   fraction?: number | null;
 };
 
-export async function placeOrder(scenarioId: string, userId: string, o: PlaceOrderInput) {
+export async function placeOrder(scenarioId: string, userId: string, o: PlaceOrderInput, via: Via) {
   return db.transaction(async (tx) => {
-    const s = await lockScenario(tx, scenarioId, userId);
+    const s = await lockScenario(tx, scenarioId, userId, via);
     if (s.status !== "active" || (await isFinishing(s.id))) throw new GameError(409, "このシナリオは終了しています");
     const [member] = await tx
       .select({ kind: schema.instruments.kind })
@@ -573,9 +607,9 @@ export async function placeOrder(scenarioId: string, userId: string, o: PlaceOrd
   });
 }
 
-export async function cancelOrder(scenarioId: string, userId: string, orderId: string) {
+export async function cancelOrder(scenarioId: string, userId: string, orderId: string, via: Via) {
   await db.transaction(async (tx) => {
-    const s = await lockScenario(tx, scenarioId, userId);
+    const s = await lockScenario(tx, scenarioId, userId, via);
     const res = await tx
       .update(schema.orders)
       .set({ status: "cancelled", closedDay: s.currentDay })

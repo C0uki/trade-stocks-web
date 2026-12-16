@@ -220,16 +220,22 @@ export const scenarios = pgTable(
     finalValue: doublePrecision("final_value"),
     benchmarkValue: doublePrecision("benchmark_value"),
     score: doublePrecision("score"),
+    /** AI（MCP）のシナリオなら、開始時に AI が名乗った名前。人のシナリオは null */
+    agentName: text("agent_name"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
   },
   (t) => [
     index("scenarios_user_idx").on(t.userId),
     index("scenarios_ranking_idx").on(t.dataset, t.mode, t.status, t.finishedAt),
-    // ランク戦はデータごとに同時に1本まで
+    // 人のランク戦はデータごとに同時に1本まで
     uniqueIndex("scenarios_one_active_ranked")
       .on(t.userId, t.dataset)
-      .where(sql`${t.mode} = 'ranked' and ${t.status} = 'active'`),
+      .where(sql`${t.mode} = 'ranked' and ${t.status} = 'active' and ${t.agentName} is null`),
+    // AI のランク戦（架空データだけ）も、アカウントごとに同時に1本まで（AI の名前をまたいで）
+    uniqueIndex("scenarios_one_active_ranked_ai")
+      .on(t.userId)
+      .where(sql`${t.mode} = 'ranked' and ${t.status} = 'active' and ${t.agentName} is not null`),
   ],
 );
 
@@ -242,6 +248,8 @@ export const finishProgress = pgTable("finish_progress", {
   /** 処理済みの回数。0 はまだ何もしていない */
   step: integer("step").notNull().default(0),
   data: jsonb("data").$type<FinishData>(),
+  /** 最後に1回分進めた日時。裏で進める連鎖が止まったかの判定に使う */
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 export type FinishData = {
@@ -367,3 +375,52 @@ export const equityHistory = pgTable(
   },
   (t) => [primaryKey({ columns: [t.scenarioId, t.day] })],
 );
+
+/* ───────────── MCP（AI の接続） ───────────── */
+
+/**
+ * MCP 用のトークン。値は SHA-256 のハッシュだけを持つ。
+ * personal＝設定画面で発行した個人用、oauth_access／oauth_refresh＝OAuth で発行したもの
+ */
+export const apiTokens = pgTable(
+  "api_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["personal", "oauth_access", "oauth_refresh"] }).notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    /** 個人用トークンの名前（OAuth はクライアント名） */
+    name: text("name").notNull(),
+    /** OAuth のトークンなら発行先のクライアント。アクセストークンとリフレッシュトークンは grant_id で組にする */
+    clientId: text("client_id"),
+    grantId: uuid("grant_id"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("api_tokens_user_idx").on(t.userId), index("api_tokens_grant_idx").on(t.grantId)],
+);
+
+/** OAuth の動的クライアント登録（公開クライアントだけ。クライアントシークレットは持たない） */
+export const oauthClients = pgTable("oauth_clients", {
+  clientId: text("client_id").primaryKey(),
+  clientName: text("client_name").notNull(),
+  redirectUris: jsonb("redirect_uris").$type<string[]>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** OAuth の認可コード（PKCE 必須、1回だけ・数分で失効） */
+export const oauthCodes = pgTable("oauth_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  clientId: text("client_id")
+    .notNull()
+    .references(() => oauthClients.clientId, { onDelete: "cascade" }),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  redirectUri: text("redirect_uri").notNull(),
+  codeChallenge: text("code_challenge").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});

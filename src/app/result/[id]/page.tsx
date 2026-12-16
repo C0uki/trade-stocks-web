@@ -29,6 +29,7 @@ export default async function ResultPage({ params }: PageProps<"/result/[id]">) 
         <div className="text-sm text-muted">
           {view.mode === "ranked" ? ja.scenario.ranked : ja.scenario.practice} · {ja.dataset[view.dataset]} ·{" "}
           {ja.scenario.status[view.status]}
+          {view.agentName && ` · ${ja.ai.badge(view.agentName)}${view.isOwner ? "" : `（${view.ownerName}）`}`}
           {view.status === "abandoned" && `（${ja.home.dayN(view.currentDay)}）`}
         </div>
         <h1 className="mt-1 text-2xl font-bold">{ja.result.title}</h1>
@@ -67,7 +68,7 @@ export default async function ResultPage({ params }: PageProps<"/result/[id]">) 
           </p>
         )}
         <div className="mt-5 flex flex-wrap gap-3">
-          {view.mode === "ranked" && (
+          {view.mode === "ranked" && !view.agentName && (
             <StartButton label={ja.result.again} body={{ mode: "ranked", dataset: view.dataset }} />
           )}
           <Link href="/" className="btn">

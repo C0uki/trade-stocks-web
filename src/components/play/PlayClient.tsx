@@ -49,16 +49,28 @@ export function PlayClient({ id, initial }: Props) {
     router.push(`/result/${id}`);
   }, [id, router]);
 
-  // 終了処理の途中で画面を閉じていたら、続きから進める
+  /** AI のシナリオは画面からは操作しない（観戦だけ） */
+  const readOnly = !!view.agentName;
+
+  // 終了処理の途中で画面を閉じていたら、続きから進める（AI のシナリオはサーバーが裏で進める）
   const resumed = useRef(false);
   useEffect(() => {
-    if (!initial.finishing || resumed.current) return;
+    if (!initial.finishing || initial.agentName || resumed.current) return;
     resumed.current = true;
     finish().catch((e: Error) => {
       setFinishing(null);
       setError(e.message);
     });
-  }, [initial.finishing, finish]);
+  }, [initial.finishing, initial.agentName, finish]);
+
+  // 観戦中は、AI が進めたぶんを定期的に読み直す
+  useEffect(() => {
+    if (!readOnly || view.status !== "active") return;
+    const t = setInterval(() => {
+      refresh().catch(() => {});
+    }, 15_000);
+    return () => clearInterval(t);
+  }, [readOnly, view.status, refresh]);
 
   useEffect(() => {
     if (selected == null) return;
@@ -145,7 +157,11 @@ export function PlayClient({ id, initial }: Props) {
           </>
         )}
         <div className="ml-auto flex flex-wrap gap-2">
-          {active ? (
+          {active && readOnly ? (
+            <button className="btn" disabled={busy} onClick={() => act(async () => {})} data-testid="refresh">
+              {ja.ai.refresh}
+            </button>
+          ) : active ? (
             <>
               <button className="btn btn-primary" disabled={busy || finishing !== null} onClick={() => advance(1)} data-testid="next1">
                 {ja.play.next1}
@@ -173,6 +189,12 @@ export function PlayClient({ id, initial }: Props) {
             </Link>
           )}
         </div>
+        {view.agentName && (
+          <p className="w-full text-sm text-muted" data-testid="ai-note">
+            {view.isOwner ? ja.ai.ownAi(view.agentName) : ja.ai.spectating(view.ownerName ?? "", view.agentName)}
+            {view.finishing && ` ${ja.ai.finishing}`}
+          </p>
+        )}
         {finishing !== null && (
           <p className="w-full text-sm text-muted" role="status">
             {ja.play.finishing(finishing)}
@@ -241,7 +263,9 @@ export function PlayClient({ id, initial }: Props) {
 
         <section className="panel p-4">
           <h2 className="mb-3 text-sm font-semibold">{ja.order.title}</h2>
-          {detail ? (
+          {readOnly ? (
+            <p className="text-sm text-muted">{ja.ai.badge(view.agentName ?? "")}</p>
+          ) : detail ? (
             <OrderForm
               key={detail.id}
               scenarioId={id}

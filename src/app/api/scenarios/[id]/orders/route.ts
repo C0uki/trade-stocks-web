@@ -17,5 +17,5 @@ export const POST = route(async (req, ctx: RouteContext<"/api/scenarios/[id]/ord
   const { id } = await ctx.params;
   const userId = await requireUserId();
   const body = await json(req, Body);
-  return { id: await placeOrder(id, userId, body) };
+  return { id: await placeOrder(id, userId, body, "web") };
 });

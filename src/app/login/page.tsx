@@ -3,8 +3,14 @@ import { redirect } from "next/navigation";
 import { auth, devLoginEnabled, signIn } from "@/auth";
 import { ja } from "@/lib/i18n/ja";
 
-export default async function LoginPage() {
-  if ((await auth())?.user) redirect("/");
+/** ログイン後に戻る先。サイト内のパスだけ（OAuth の許可画面から来たときなど） */
+function safeNext(v: string | string[] | undefined): string {
+  return typeof v === "string" && v.startsWith("/") && !v.startsWith("//") && !v.startsWith("/\\") ? v : "/";
+}
+
+export default async function LoginPage({ searchParams }: PageProps<"/login">) {
+  const next = safeNext((await searchParams).next);
+  if ((await auth())?.user) redirect(next);
   const c = ja.login.consent;
   return (
     <div className="panel mx-auto max-w-sm p-6">
@@ -13,7 +19,7 @@ export default async function LoginPage() {
         <form
           action={async () => {
             "use server";
-            await signIn("google", { redirectTo: "/" });
+            await signIn("google", { redirectTo: next });
           }}
         >
           <button className="btn w-full">{ja.login.google}</button>
@@ -21,7 +27,7 @@ export default async function LoginPage() {
         <form
           action={async () => {
             "use server";
-            await signIn("github", { redirectTo: "/" });
+            await signIn("github", { redirectTo: next });
           }}
         >
           <button className="btn w-full">{ja.login.github}</button>
@@ -43,7 +49,7 @@ export default async function LoginPage() {
           className="mt-6 border-t border-line pt-5"
           action={async (fd: FormData) => {
             "use server";
-            await signIn("dev", { name: String(fd.get("name") ?? ""), redirectTo: "/" });
+            await signIn("dev", { name: String(fd.get("name") ?? ""), redirectTo: next });
           }}
         >
           <p className="mb-2 text-sm font-semibold">{ja.login.dev}</p>

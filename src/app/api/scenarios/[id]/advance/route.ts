@@ -8,5 +8,5 @@ export const POST = route(async (req, ctx: RouteContext<"/api/scenarios/[id]/adv
   const { id } = await ctx.params;
   const userId = await requireUserId();
   const { steps } = await json(req, Body);
-  return advanceScenario(id, userId, steps);
+  return advanceScenario(id, userId, steps, "web");
 });
