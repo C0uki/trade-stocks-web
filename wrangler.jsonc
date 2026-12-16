@@ -16,5 +16,11 @@
   // DB は Neon（Postgres）。接続文字列はシークレット DATABASE_URL（wrangler secret put DATABASE_URL）
   // Neon は米国東部にあるので、Worker を DB の近くで動かして往復を短くする
   "placement": { "mode": "smart" },
-  "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "trade-stocks-web" }]
+  "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "trade-stocks-web" }],
+  // main 以外のブランチは Workers Builds が `wrangler preview` でプレビューを出す。
+  // プレビューには本番のシークレット（DATABASE_URL など）を渡さないので、ビルドと配置の確認用
+  "previews": {
+    "vars": { "AUTH_TRUST_HOST": "true" },
+    "placement": { "mode": "smart" }
+  }
 }
