@@ -1,8 +1,7 @@
 import { originOf } from "@/lib/mcp/http";
-import { finishSignature, kickFinish, markChainPaused, MAX_CHAIN_DEPTH } from "@/lib/game/finisher";
-import { finishStep } from "@/lib/game/service";
+import { backgroundStep, finishSignature, kickFinish, markChainPaused, MAX_CHAIN_DEPTH } from "@/lib/game/finisher";
 
-/** 終了処理を1回進めて、終わっていなければ次を投げる（Worker が自分自身から呼ぶ。外からは署名がないと使えない） */
+/** 裏の計算（終了処理かベンチマーク）を1回進めて、終わっていなければ次を投げる（Worker が自分自身から呼ぶ。外からは署名がないと使えない） */
 export async function POST(req: Request) {
   let body: { scenarioId?: unknown; userId?: unknown; depth?: unknown };
   try {
@@ -20,8 +19,8 @@ export async function POST(req: Request) {
   if (diff !== 0) return new Response("Forbidden", { status: 403 });
 
   try {
-    const r = await finishStep(scenarioId, userId);
-    if (!r.done) {
+    const r = await backgroundStep(scenarioId, userId);
+    if (r.more) {
       if (depth + 1 >= MAX_CHAIN_DEPTH) await markChainPaused(scenarioId);
       else await kickFinish(scenarioId, userId, originOf(req), depth + 1);
     }

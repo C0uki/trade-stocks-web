@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { json, requireUserId, route } from "@/lib/api";
 import { DATASETS } from "@/lib/db/schema";
+import { kickBenchmark } from "@/lib/game/finisher";
 import { createScenario } from "@/lib/game/service";
+import { originOf } from "@/lib/mcp/http";
 import { myScenarios } from "@/lib/game/views";
 
 const CreateBody = z.object({
@@ -19,5 +21,8 @@ export const GET = route(async () => myScenarios(await requireUserId()));
 export const POST = route(async (req) => {
   const userId = await requireUserId();
   const body = await json(req, CreateBody);
-  return { id: await createScenario(userId, body) };
+  const id = await createScenario(userId, body);
+  // ベンチマークは売買と関係なく決まるので、遊んでいるあいだに裏で計算しておく
+  kickBenchmark(id, userId, originOf(req));
+  return { id };
 });

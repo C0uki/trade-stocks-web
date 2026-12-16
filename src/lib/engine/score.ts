@@ -11,9 +11,19 @@ import { emptyTax, settleRealized } from "./tax";
 
 /**
  * ベンチマークの一部の銘柄ぶん。買って持つだけなので銘柄ごとに独立していて、足し合わせられる。
+ * 値はどれも日ごと（[i] は i+1 日目の終値で評価した値）。買って持つだけなので、d 日目で終えた結果は [d-1] の値と同じ。
  * 税は全銘柄の損益を通算するので、足し合わせたあとに benchmarkFinal でかける
  */
-export type BenchmarkPart = { equity: number[]; cash: number; preTax: number; cost: number };
+export type BenchmarkPart = {
+  /** 時価評価 */
+  equity: number[];
+  /** 現金（配当で増える） */
+  cash: number[];
+  /** 税をかける前の清算額（売却コストは引く） */
+  preTax: number[];
+  /** 保有分の取得原価 */
+  cost: number[];
+};
 
 export function benchmarkPart(
   instrumentIds: readonly number[],
@@ -34,32 +44,29 @@ export function benchmarkPart(
       placedDay: 0,
     }),
   );
-  const equity: number[] = [];
+  const noTax = { ...ctx, taxRate: 0 };
+  const out: BenchmarkPart = { equity: [], cash: [], preTax: [], cost: [] };
   for (const day of days) {
     state = advanceDay(state, day, ctx).state;
-    equity.push(markToMarket(state, (id) => day.get(id)?.bar.close));
+    const close = (id: number) => day.get(id)?.bar.close;
+    out.equity.push(markToMarket(state, close));
+    out.cash.push(state.cash);
+    out.preTax.push(liquidationValue(state, close, noTax));
+    out.cost.push(Object.values(state.positions).reduce((a, p) => a + p.costBasis, 0));
   }
-  const last = days[days.length - 1];
-  return {
-    equity,
-    cash: state.cash,
-    preTax: liquidationValue(state, (id) => last?.get(id)?.bar.close, { ...ctx, taxRate: 0 }),
-    cost: Object.values(state.positions).reduce((a, p) => a + p.costBasis, 0),
-  };
+  return out;
 }
 
 export function addBenchmarkParts(a: BenchmarkPart | null, b: BenchmarkPart): BenchmarkPart {
   if (!a) return b;
-  return {
-    equity: a.equity.map((v, i) => v + b.equity[i]),
-    cash: a.cash + b.cash,
-    preTax: a.preTax + b.preTax,
-    cost: a.cost + b.cost,
-  };
+  const add = (x: number[], y: number[]) => x.map((v, i) => v + y[i]);
+  return { equity: add(a.equity, b.equity), cash: add(a.cash, b.cash), preTax: add(a.preTax, b.preTax), cost: add(a.cost, b.cost) };
 }
 
-export function benchmarkFinal(p: BenchmarkPart, taxRate: number): number {
-  return p.preTax - settleRealized(emptyTax(), p.preTax - p.cash - p.cost, taxRate).delta;
+/** day 日目（1始まり）で終えたときの、税引き後の清算額。省略すると最後の日 */
+export function benchmarkFinal(p: BenchmarkPart, taxRate: number, day = p.preTax.length): number {
+  const i = day - 1;
+  return p.preTax[i] - settleRealized(emptyTax(), p.preTax[i] - p.cash[i] - p.cost[i], taxRate).delta;
 }
 
 /**

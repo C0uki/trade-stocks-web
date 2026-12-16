@@ -418,10 +418,68 @@ export async function abandonScenario(scenarioId: string, userId: string, via: V
   await db.insert(schema.finishProgress).values({ scenarioId: s.id, status: "abandoned" }).onConflictDoNothing();
 }
 
+type BenchScenario = Pick<typeof schema.scenarios.$inferSelect, "id" | "startDate" | "dataset">;
+
+/**
+ * ベンチマーク（先物以外の全銘柄の均等買い持ち）を BENCH_PAGE 銘柄ぶん進める。
+ * 売買と関係なく決まるので、シナリオを始めたときから裏で1〜最終日ぶんを計算しておく。
+ * worked は、この呼び出しで計算を1回したか（したなら CPU 時間を使ったので、続きは次の呼び出しで）
+ */
+export async function benchmarkStep(
+  s: BenchScenario,
+): Promise<{ done: boolean; worked: boolean; step: number; total: number; data: schema.BenchmarkData }> {
+  let [p] = await db.select().from(schema.benchmarkProgress).where(eq(schema.benchmarkProgress.scenarioId, s.id));
+  if (!p) {
+    const spotIds = (
+      await db
+        .select({ id: schema.scenarioInstruments.instrumentId })
+        .from(schema.scenarioInstruments)
+        .innerJoin(schema.instruments, eq(schema.instruments.id, schema.scenarioInstruments.instrumentId))
+        .where(and(eq(schema.scenarioInstruments.scenarioId, s.id), ne(schema.instruments.kind, "future")))
+        .orderBy(asc(schema.scenarioInstruments.instrumentId))
+    ).map((r) => r.id);
+    await db
+      .insert(schema.benchmarkProgress)
+      .values({ scenarioId: s.id, data: { spotIds, part: null } })
+      .onConflictDoNothing();
+    [p] = await db.select().from(schema.benchmarkProgress).where(eq(schema.benchmarkProgress.scenarioId, s.id));
+  }
+  const data = p.data;
+  const total = Math.ceil(data.spotIds.length / BENCH_PAGE);
+  if (p.step >= total) return { done: true, worked: false, step: p.step, total, data };
+
+  const ids = data.spotIds.slice(p.step * BENCH_PAGE, (p.step + 1) * BENCH_PAGE);
+  const cal = scenarioCalendar(s.startDate);
+  const m = await loadScenarioMarket(s.id, cal, s.dataset, ids);
+  const days = toDayMarkets(await loadSeries(m, ids, 1, SCENARIO_DAYS), SCENARIO_DAYS);
+  const part = benchmarkPart(ids, days, INITIAL_CASH / data.spotIds.length, engineContext(m));
+  const next = { ...data, part: addBenchmarkParts(data.part, part) };
+  // 同じ回を二重に足さないよう、読んだときの回数のままなら書く
+  await db
+    .update(schema.benchmarkProgress)
+    .set({ step: p.step + 1, data: next, updatedAt: new Date() })
+    .where(and(eq(schema.benchmarkProgress.scenarioId, s.id), eq(schema.benchmarkProgress.step, p.step)));
+  return { done: p.step + 1 >= total, worked: true, step: p.step + 1, total, data: next };
+}
+
+/** ベンチマークを裏で進める連鎖が要るか（進行中で、まだ計算し終えていない） */
+export async function benchmarkPending(scenarioId: string): Promise<{ pending: boolean; updatedAt: Date | null }> {
+  const [p] = await db.select().from(schema.benchmarkProgress).where(eq(schema.benchmarkProgress.scenarioId, scenarioId));
+  if (!p) {
+    // まだ1回も進んでいない：始めたばかりなら、始めたときに投げた連鎖を待つ
+    const [s] = await db
+      .select({ createdAt: schema.scenarios.createdAt })
+      .from(schema.scenarios)
+      .where(eq(schema.scenarios.id, scenarioId));
+    return { pending: !!s, updatedAt: s?.createdAt ?? null };
+  }
+  return { pending: p.step < Math.ceil(p.data.spotIds.length / BENCH_PAGE), updatedAt: p.updatedAt };
+}
+
 /**
  * 終了処理を1回ぶん進める：その日の終値で清算評価し、同じ期間（1日目〜その日）のベンチマークと比べてスコアを確定する。
  * 放棄した場合もその時点の成績で確定する。
- * 順番は 1回目＝自分の清算評価、次に BENCH_PAGE 銘柄ずつのベンチマーク、最後に確定の書き込み。
+ * 順番は 1回目＝自分の清算評価（保有株だけ）、次にベンチマークの残り（遊んでいるあいだに裏で進めてあれば0回）、最後に確定の書き込み。
  */
 export async function finishStep(scenarioId: string, userId: string): Promise<{ done: boolean; step: number; total: number }> {
   const s = await lockScenario(db as unknown as Tx, scenarioId, userId);
@@ -429,22 +487,15 @@ export async function finishStep(scenarioId: string, userId: string): Promise<{ 
   const [p] = await db.select().from(schema.finishProgress).where(eq(schema.finishProgress.scenarioId, s.id));
   if (!p) throw new GameError(409, "終了処理は始まっていません");
   const end = s.currentDay;
-  const cal = scenarioCalendar(s.startDate);
-  // 同じ回を二重に足さないよう、読んだときの回数のままなら書く
-  const save = (data: schema.FinishData) =>
-    db
-      .update(schema.finishProgress)
-      .set({ step: p.step + 1, data, updatedAt: new Date() })
-      .where(and(eq(schema.finishProgress.scenarioId, s.id), eq(schema.finishProgress.step, p.step)));
-  const total = (data: schema.FinishData) => 2 + Math.ceil(data.spotIds.length / BENCH_PAGE);
+  const touch = () =>
+    db.update(schema.finishProgress).set({ updatedAt: new Date() }).where(eq(schema.finishProgress.scenarioId, s.id));
 
   if (!p.data) {
     let finalValue = INITIAL_CASH;
-    let spotIds: number[] = [];
     if (end > 0) {
       const state = await loadState(db as unknown as Tx, s);
       const ids = heldIds(state);
-      const m = await loadScenarioMarket(s.id, cal, s.dataset, ids);
+      const m = await loadScenarioMarket(s.id, scenarioCalendar(s.startDate), s.dataset, ids);
       const series = await loadSeries(m, ids, end, end);
       // 保有銘柄の終値は、その銘柄の最新の足（休場なら据え置き値）を使う
       finalValue = liquidationValue(
@@ -453,34 +504,33 @@ export async function finishStep(scenarioId: string, userId: string): Promise<{ 
         engineContext(m),
         (id) => series.get(id)?.fx[0] ?? 1,
       );
-      // ベンチマークは現物だけを均等に買い持ちする（先物は含めない）
-      spotIds = (
-        await db
-          .select({ id: schema.scenarioInstruments.instrumentId })
-          .from(schema.scenarioInstruments)
-          .innerJoin(schema.instruments, eq(schema.instruments.id, schema.scenarioInstruments.instrumentId))
-          .where(and(eq(schema.scenarioInstruments.scenarioId, s.id), ne(schema.instruments.kind, "future")))
-      ).map((r) => r.id);
     }
-    const data = { finalValue, spotIds, bench: null };
-    await save(data);
-    return { done: false, step: 1, total: total(data) };
+    // 同じ回を二重に書かないよう、読んだときの回数のままなら書く
+    await db
+      .update(schema.finishProgress)
+      .set({ step: p.step + 1, data: { finalValue }, updatedAt: new Date() })
+      .where(and(eq(schema.finishProgress.scenarioId, s.id), eq(schema.finishProgress.step, p.step)));
+    const b = end > 0 ? await benchmarkPending(s.id) : null;
+    return { done: false, step: 1, total: b?.pending ? 3 : 2 };
   }
 
-  const data = p.data;
-  const done = (p.step - 1) * BENCH_PAGE;
-  if (done < data.spotIds.length) {
-    const ids = data.spotIds.slice(done, done + BENCH_PAGE);
-    const m = await loadScenarioMarket(s.id, cal, s.dataset, ids);
-    const days = toDayMarkets(await loadSeries(m, ids, 1, end), end);
-    const part = benchmarkPart(ids, days, INITIAL_CASH / data.spotIds.length, engineContext(m));
-    await save({ ...data, bench: addBenchmarkParts(data.bench, part) });
-    return { done: false, step: p.step + 1, total: total(data) };
+  // 0日目の放棄はベンチマークも初期資金のまま
+  let bench: schema.BenchmarkData["part"] = null;
+  let benchSteps = 0;
+  if (end > 0) {
+    const b = await benchmarkStep(s);
+    // この回で計算したなら、確定は次の回にする（1回の CPU 時間を小さく保つ）
+    if (b.worked || !b.done) {
+      await touch();
+      return { done: false, step: 1 + b.step, total: 2 + b.total };
+    }
+    bench = b.data.part;
+    benchSteps = b.total;
   }
 
-  const equity = data.bench?.equity ?? [];
-  const benchmarkValue = data.bench ? benchmarkFinal(data.bench, TAX_RATE) : INITIAL_CASH;
-  const raw = excessReturnScore(data.finalValue, benchmarkValue, INITIAL_CASH);
+  const equity = bench ? bench.equity.slice(0, end) : [];
+  const benchmarkValue = bench ? benchmarkFinal(bench, TAX_RATE, end) : INITIAL_CASH;
+  const raw = excessReturnScore(p.data.finalValue, benchmarkValue, INITIAL_CASH);
   // ランク戦の放棄で得をしないよう、スコアは ABANDON_PENALTY_SCORE 以下にする（資産額は実際のまま残す）
   const score = p.status === "abandoned" && s.mode === "ranked" ? Math.min(raw, ABANDON_PENALTY_SCORE) : raw;
   await db.batch([
@@ -490,7 +540,7 @@ export async function finishStep(scenarioId: string, userId: string): Promise<{ 
       .where(and(eq(schema.orders.scenarioId, s.id), eq(schema.orders.status, "open"))),
     db
       .update(schema.scenarios)
-      .set({ status: p.status, finalValue: data.finalValue, benchmarkValue, score, finishedAt: new Date() })
+      .set({ status: p.status, finalValue: p.data.finalValue, benchmarkValue, score, finishedAt: new Date() })
       .where(eq(schema.scenarios.id, s.id)),
     // 日ごとの値は JSON で1つにまとめて渡し、1文で書く（日数分の問い合わせを往復させない）
     db
@@ -504,8 +554,9 @@ export async function finishStep(scenarioId: string, userId: string): Promise<{ 
       .set({ benchmarkEquity: INITIAL_CASH })
       .where(and(eq(schema.equityHistory.scenarioId, s.id), eq(schema.equityHistory.day, 0))),
     db.delete(schema.finishProgress).where(eq(schema.finishProgress.scenarioId, s.id)),
+    db.delete(schema.benchmarkProgress).where(eq(schema.benchmarkProgress.scenarioId, s.id)),
   ]);
-  return { done: true, step: total(data), total: total(data) };
+  return { done: true, step: 2 + benchSteps, total: 2 + benchSteps };
 }
 
 export type PlaceOrderInput = {

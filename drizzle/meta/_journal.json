@@ -57,6 +57,13 @@
       "when": 1797380653177,
       "tag": "0007_finish_updated_at",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797385344892,
+      "tag": "0008_benchmark_progress",
+      "breakpoints": true
     }
   ]
 }
