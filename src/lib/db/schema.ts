@@ -253,10 +253,30 @@ export const finishProgress = pgTable("finish_progress", {
 });
 
 export type FinishData = {
+  /** 自分の清算額（保有株だけで計算する） */
   finalValue: number;
+};
+
+/**
+ * ベンチマーク（先物以外の全銘柄の均等買い持ち）を、シナリオを始めたときから裏で少しずつ計算したもの。
+ * 売買と関係なく決まるので、終了・放棄のときはここから終了日の値を読むだけにする
+ */
+export const benchmarkProgress = pgTable("benchmark_progress", {
+  scenarioId: uuid("scenario_id")
+    .primaryKey()
+    .references(() => scenarios.id, { onDelete: "cascade" }),
+  /** 計算し終えた回数（1回 BENCH_PAGE 銘柄） */
+  step: integer("step").notNull().default(0),
+  data: jsonb("data").$type<BenchmarkData>().notNull(),
+  /** 最後に1回分進めた日時。裏で進める連鎖が止まったかの判定に使う */
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type BenchmarkData = {
   /** ベンチマークに入れる銘柄（先物以外） */
   spotIds: number[];
-  bench: { equity: number[]; cash: number; preTax: number; cost: number } | null;
+  /** 日ごとの値（[i] は i+1 日目）。まだ1回も足していなければ null */
+  part: { equity: number[]; cash: number[]; preTax: number[]; cost: number[] } | null;
 };
 
 /** シナリオに含まれる銘柄と、指数化の基準値（開始日の円換算終値） */

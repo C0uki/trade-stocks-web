@@ -5,7 +5,7 @@ import { z } from "zod";
 import { SCENARIO_DAYS } from "@/config/game";
 import { db, schema } from "@/lib/db";
 import { GameError } from "@/lib/game/errors";
-import { kickFinish, resumeFinishIfStalled } from "@/lib/game/finisher";
+import { kickBenchmark, kickFinish, resumeBenchmarkIfStalled, resumeFinishIfStalled } from "@/lib/game/finisher";
 import {
   abandonScenario,
   advanceScenario,
@@ -62,6 +62,7 @@ export function createMcpServer(userId: string, origin: string): McpServer {
   async function board(id: string) {
     const s = await own(id);
     const finishing = s.status === "active" && (await resumeFinishIfStalled(s.id, userId, origin));
+    if (s.status === "active" && !finishing) await resumeBenchmarkIfStalled(s.id, userId, origin);
     const v = await scenarioView(id, userId);
     return {
       id: v.id,
@@ -124,6 +125,8 @@ export function createMcpServer(userId: string, origin: string): McpServer {
     },
     tool(async ({ agent_name, mode }: { agent_name: string; mode: "ranked" | "practice" }) => {
       const id = await createScenario(userId, { mode, dataset: "synthetic", agentName: agent_name });
+      // ベンチマークは売買と関係なく決まるので、遊んでいるあいだに裏で計算しておく
+      kickBenchmark(id, userId, origin);
       return { scenarioId: id, board: await board(id) };
     }),
   );
